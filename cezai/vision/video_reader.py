@@ -121,3 +121,4 @@ class VideoReader:
 
         
 
+#Uykum geldi kodu yazıp mantığı kurup anlayana kadar ruhum karardı.
