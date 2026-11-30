@@ -1,5 +1,6 @@
 from datetime import datetime
-from src.database.models import UserORM, ViolationORM, VehicleORM, SystemSettingsORM
+
+from src.database.models import SystemSettingsORM, UserORM, VehicleORM, ViolationORM
 from src.database.security import hash_password, verify_password
 
 
@@ -43,8 +44,8 @@ class SqlAlchemyViolationRepository:
         speed_limit: float,
         fine_amount: float,
         penalty_points: int,
-        evidence_image_path: str = None,
-        video_id: int = None,
+        evidence_image_path: str | None = None,
+        video_id: int | None = None,
     ):
         # 1. Önce araç veritabanında var mı kontrol et, yoksa oluştur
         vehicle = (
@@ -75,6 +76,7 @@ class SqlAlchemyViolationRepository:
             fine_amount=fine_amount,
             penalty_points=penalty_points,
             evidence_image_path=evidence_image_path,
+            timestamp=datetime.now(),
         )
 
         self.session.add(violation)

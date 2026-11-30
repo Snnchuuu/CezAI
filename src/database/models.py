@@ -1,7 +1,10 @@
-import sqlalchemy as db
-from src.database.connection import Base
 from datetime import datetime
+
+import sqlalchemy as db
 from sqlalchemy.orm import relationship
+
+from src.database.connection import Base
+
 
 class UserORM(Base):
     __tablename__ = "users"
@@ -31,11 +34,21 @@ class VehicleORM(Base):
 class ViolationORM(Base):
     __tablename__ = "violations"
     id = db.Column(db.Integer, primary_key=True)
+    vehicle_id = db.Column(db.Integer, db.ForeignKey("vehicles.id"), nullable=False)
     speed = db.Column(db.Integer, nullable=False, default=0)
     speed_limit = db.Column(db.Integer)
     fine_amount = db.Column(db.Integer)
     evidence_image_path = db.Column(db.String)
-    timestamp = db.Column(db.String)
+    timestamp = db.Column(db.DateTime, nullable=False, default=datetime.now)
+    penalty_points = db.Column(db.Integer, nullable=False, default=0)
+    vehicle = relationship("VehicleORM", back_populates="violations")
+
+
+class SystemSettingsORM(Base):
+    __tablename__ = "system_settings"
+    id = db.Column(db.Integer, primary_key=True)
+    setting_key = db.Column(db.String, unique=True, nullable=False)
+    setting_value = db.Column(db.String, nullable=False)
 
 
 

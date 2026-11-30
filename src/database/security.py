@@ -1,28 +1,20 @@
 import bcrypt
 
+
 def hash_password(plain_password):
-    
-    bytes = plain_password.encode('utf-8')
-    
+    plain_password_bytes = plain_password.encode("utf-8")
     salt = bcrypt.gensalt()
-    
-    hash= bcrypt.hashpw(bytes,salt)
-    
-    result = hash.decode('utf-8')
-    return result
-    
-    
-    
-def verify_password(plain_password,hashed_password):
-    bytes_plain_p = plain_password.encode("utf-8")
-    bytes_hashed_p = hashed_password.encode("utf-8")
-    result = bcrypt.checkpw(bytes_plain_p,bytes_hashed_p)
-    
-    return result
-    
-    
-    
+    hashed_password = bcrypt.hashpw(plain_password_bytes, salt)
+    return hashed_password.decode("utf-8")
 
 
-   
-    
+def verify_password(plain_password, hashed_password):
+    plain_password_bytes = plain_password.encode("utf-8")
+    hashed_password_bytes = hashed_password.encode("utf-8")
+    return bcrypt.checkpw(plain_password_bytes, hashed_password_bytes)
+
+
+
+
+
+
