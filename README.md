@@ -13,7 +13,11 @@
 
 ## 📌 Proje Hakkında (About the Project)
 
-**CezAI**, otoyollarda akan araç trafiğini yüksek çözünürlüklü kamera akışları üzerinden gerçek zamanlı bilgisayarlı görü ve derin öğrenme modelleriyle takip eden, araçların anlık hızlarını piksel-metre perspektif kalibrasyonuyla (**Homography**) milisaniye hassasiyetinde tespit eden akıllı bir trafik denetleme ve yönetim sistemidir.
+**CezAI**, sisteme yüklenen önceden kaydedilmiş otoyol video dosyaları (`.mp4`, `.avi`) üzerinden gerçek zamanlı bilgisayarlı görü ve derin öğrenme modelleriyle araçları takip eden, piksel-metre perspektif kalibrasyonuyla (**Homography**) milisaniye hassasiyetinde hız ölçen akıllı bir trafik denetleme ve yönetim yazılımıdır.
+
+> [!NOTE]
+> **Tamamen Yazılım Tabanlı Mimari (Pure Software):**  
+> Proje kesinlikle fiziksel kamera donanımı, radar sensörü veya IoT cihazı gerektirmez. Masaüstü arayüzü (PyQt6) üzerinden seçilen standart video dosyaları OpenCV `VideoCapture` ile kare kare işlenir.
 
 Yasal hız limitini aşan araçlar tespit edildiğinde; araç sınıfına (otomobil, kamyon, otobüs, motosiklet) özgü yasal limitler dinamik olarak devreye girer. **2918 sayılı Karayolları Trafik Kanunu** baremlerine göre kademeli para ve ceza puanı hesaplanır, görsel kanıtlar (video karesi ve ihlal fotoğrafı) ile birlikte ilişkisel veritabanına loglanır.
 
