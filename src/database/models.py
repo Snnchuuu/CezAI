@@ -29,11 +29,15 @@ class VehicleORM(Base):
 class ViolationORM(Base):
     __tablename__ = "violations"
     id = db.Column(db.Integer, primary_key=True)
-    speed = db.Column(db.Integer, nullable=False, default=0)
-    speed_limit = db.Column(db.Integer)
-    fine_amount = db.Column(db.Integer)
+    track_id = db.Column(db.Integer, nullable=False)
+    vehicle_type = db.Column(db.String, nullable=False)
+    speed = db.Column(db.Float, nullable=False, default=0.0)
+    speed_limit = db.Column(db.Float)
+    fine_amount = db.Column(db.Float)
+    license_plate = db.Column(db.String)
     evidence_image_path = db.Column(db.String)
-    timestamp = db.Column(db.String)
+    timestamp = db.Column(db.DateTime, nullable=False)
 
-
+"""Added a new table to the database schema to store violation records. The ViolationORM class represents the violations table, which includes columns for 
+track ID, vehicle type, speed, speed limit, fine amount, license plate, evidence image path, and timestamp. This allows for structured storage and retrieval of violation data in the database."""
 

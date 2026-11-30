@@ -13,6 +13,14 @@ from cezai.core.interfaces import (
     IVehicle #Interface for implementing different vehicle types, allowing for flexible handling of various vehicle-related operations and behaviors in the system.
 )
 
-__all__ = ["CezAIException", "VideoReadError", "CalibrationError", "DetectionError", "IViolationObserver", "IViolationSubject", "IPenaltyStrategy", "IVehicle"] 
+from cezai.core.observers import (
+    ViolationEvent, #Data transfer object encapsulating speed violation details, used to pass violation
+    ViolationSubject, #Concrete subject managing and broadcasting to observers, allowing for consistent notification of violations to registered observers.
+    ConsoleAlertObserver, #Observer that provides formatted terminal alerts for speed violations, allowing for real-time notification of violations in the console.
+    DatabaseLoggingObserver, #Observer that persists violation records into SQLAlchemy models, allowing for long-term storage and retrieval of violation data in a database.
+)
+
+__all__ = ["CezAIException", "VideoReadError", "CalibrationError", "DetectionError", "IViolationObserver", "IViolationSubject", "IPenaltyStrategy", "IVehicle",
+           "ViolationEvent", "ViolationSubject", "ConsoleAlertObserver", "DatabaseLoggingObserver"] 
 """Specifies the public API of the module, indicating which classes are intended to be accessible when the module is imported.
 """
