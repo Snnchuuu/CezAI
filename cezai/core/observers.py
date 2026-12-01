@@ -14,8 +14,8 @@ from datetime import datetime
 import numpy as np
 
 from cezai.core.interfaces import IViolationObserver, IViolationSubject
-from src.database.connection import Session_Local
-from src.database.models import ViolationORM
+from src.database.connection import SessionLocal
+from src.database.repository import SqlAlchemyViolationRepository
 
 @dataclass
 class ViolationEvent:
@@ -24,6 +24,8 @@ class ViolationEvent:
     speed: float
     speed_limit: float
     fine_amount: float
+    penalty_points: int = 0
+    video_id: Optional[int] = None
     license_plate: Optional[str] = None
     evidence_frame: Optional[np.ndarray] = None  # Optional frame capturing the violation, useful for evidence or logging.
     evidence_frame_path: Optional[str] = None  # Optional path to the saved evidence frame, useful for referencing the stored image.
@@ -83,6 +85,7 @@ class ConsoleAlertObserver(IViolationObserver):
         print(f"Speed Limit: {violation.speed_limit:.2f} km/h")
         print(f"Speed Excess: {violation.speed_excess:.2f} km/h ({violation.speed_excess_percentage:.2f}%)")
         print(f"Fine Amount: ${violation.fine_amount:.2f}")
+        print(f"Penalty Points: {violation.penalty_points}")
         if violation.license_plate:
             print(f"License Plate: {violation.license_plate}")
         print(f"Timestamp: {violation.timestamp.strftime('%Y-%m-%d %H:%M:%S')}")
@@ -100,24 +103,25 @@ class DatabaseLoggingObserver(IViolationObserver):
 
     def on_violation(self, violation: ViolationEvent) -> None:
         """Logs the violation event into the database."""
-        db = Session_Local()
+        db = SessionLocal()
         try:
-            violation_record = ViolationORM(
+            repo = SqlAlchemyViolationRepository(db)
+            repo.add_violation(
                 track_id=violation.track_id,
-                vehicle_type=violation.vehicle_type,
-                speed=violation.speed,
-                speed_limit=violation.speed_limit,
-                fine_amount=violation.fine_amount,
-                license_plate=violation.license_plate,
-                evidence_image_path=violation.evidence_frame_path,
-                timestamp=violation.timestamp
+                    vehicle_type=violation.vehicle_type,
+                    plate_number=violation.license_plate or "Okunamadı",
+                    speed=violation.speed,
+                    speed_limit=violation.speed_limit,
+                    fine_amount=violation.fine_amount,
+                    penalty_points=violation.penalty_points,
+                    evidence_image_path=violation.evidence_frame_path,
+                    video_id=violation.video_id,
             )
-            db.add(violation_record)
-            db.commit()
         except Exception:
             db.rollback()
             raise
         finally:
             db.close()
+
 
 
