@@ -3,8 +3,8 @@ import os
 from fpdf import FPDF
 
 
-class pdf_generator:
-    def genare_notice(self, violation: str, output_path: str):
+class ViolationPdfGenerator:
+    def genarete_notice(self, violation, output_path: str):
         pdf = FPDF()
         pdf.add_page()
 
@@ -22,6 +22,7 @@ class pdf_generator:
         else:
             font_family = "Helvetica"
 
+        pdf.set_font(font_family, "B", 16)
         pdf.cell(
             0,
             12,
