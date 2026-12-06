@@ -86,27 +86,9 @@ def _format_plate(compact: str) -> str:
     return f"{match.group(1)} {match.group(2)} {match.group(3)}" if match else compact
 
 
-def normalize_plate(raw_text: str) -> Optional[str]:
-    """Ham OCR metnini temizler ve karıştırılan karakterleri düzeltir.
-
-    Plakadaki harf grubunun kaç harf olduğunu (1, 2 veya 3) önceden bilemeyiz.
-    Bu yüzden üç ihtimal de denenir. Her ihtimalde rakam olması gereken yerlere
-    harf->rakam (O->0, S->5 ...), harf olması gereken yerlere rakam->harf
-    (0->O, 8->B ...) düzeltmesi uygulanır. Formata uyan adaylardan EN AZ
-    düzeltme gerektiren seçilir; çünkü OCR'ın çoğunlukla doğru okuduğunu varsayarız.
-
-    Returns:
-        Optional[str]: "06 ABC 123" biçiminde plaka; geçerli plaka çıkarılamazsa None.
-    """
-    # Harf ve rakam dışındaki her şeyi at (boşluk, tire, nokta, OCR gürültüsü)
-    text = re.sub(r"[^A-Z0-9]", "", raw_text.upper())
-
-    # Plakanın solundaki mavi şeritteki "TR" yazısı da okunmuş olabilir, onu at
-    if text.startswith("TR") and len(text) > 7:
-        text = text[2:]
-
-    # En kısa Türk plakası 6, en uzunu 8 karakterdir. 5'i tolerans olarak bırakıyoruz
-    # ama zaten regex'ten geçmeyecektir; bu kontrol sadece boşuna uğraşmamak için.
+def _best_candidate(text: str) -> Optional[Tuple[int, str]]:
+    """Metin için formata uyan, en az düzeltme gerektiren adayı döndürür:
+    (düzeltme sayısı, bitişik plaka) ya da None."""
     if len(text) < 5 or len(text) > 8:
         return None
 
@@ -139,6 +121,48 @@ def normalize_plate(raw_text: str) -> Optional[str]:
         if ok and is_valid_turkish_plate(candidate):
             if best is None or changes < best[0]:
                 best = (changes, candidate)
+
+    return best
+
+
+def normalize_plate(raw_text: str) -> Optional[str]:
+    """Ham OCR metnini temizler ve karıştırılan karakterleri düzeltir.
+
+    Plakadaki harf grubunun kaç harf olduğunu (1, 2 veya 3) önceden bilemeyiz.
+    Bu yüzden üç ihtimal de denenir. Her ihtimalde rakam olması gereken yerlere
+    harf->rakam (O->0, S->5 ...), harf olması gereken yerlere rakam->harf
+    (0->O, 8->B ...) düzeltmesi uygulanır. Formata uyan adaylardan EN AZ
+    düzeltme gerektiren seçilir; çünkü OCR'ın çoğunlukla doğru okuduğunu varsayarız.
+
+    Returns:
+        Optional[str]: "06 ABC 123" biçiminde plaka; geçerli plaka çıkarılamazsa None.
+    """
+    # Harf ve rakam dışındaki her şeyi at (boşluk, tire, nokta, OCR gürültüsü)
+    text = re.sub(r"[^A-Z0-9]", "", raw_text.upper())
+
+    # Plakanın solundaki mavi şeritteki "TR" yazısı da okunmuş olabilir, onu at
+    if text.startswith("TR") and len(text) > 7:
+        text = text[2:]
+
+    # En kısa Türk plakası 6, en uzunu 8 karakterdir. 5'i tolerans olarak bırakıyoruz
+    # ama zaten regex'ten geçmeyecektir; bu kontrol sadece boşuna uğraşmamak için.
+    if len(text) < 5 or len(text) > 8:
+        return None
+
+    best = _best_candidate(text)
+
+    # Plakanın solundaki mavi TR şeridi bazen fazladan bir karakter olarak okunur:
+    # "38 PD 369" -> "738PD369" -> "73 BPD 369" (geçerli görünen ama YANLIŞ plaka).
+    # Bu yüzden ilk karakter atılmış hali de denenir; atmanın bedeli 1 düzeltme sayılır.
+    if len(text) >= 7:
+        dropped = _best_candidate(text[1:])
+        if dropped is not None:
+            dropped = (dropped[0] + 1, dropped[1])
+            if best is None or dropped[0] < best[0]:
+                best = dropped
+            elif dropped[0] == best[0] and dropped[1] != best[1]:
+                # İki farklı plaka eşit derecede olası: yanlış araca ceza yazmamak için okuma
+                return None
 
     return _format_plate(best[1]) if best else None
 

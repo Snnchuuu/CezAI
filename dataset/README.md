@@ -31,7 +31,18 @@ repo büyümesin diye görüntüler git'e eklenmez.
 ## Sonuçlar
 | Metrik | Değer |
 |---|---|
-| Eğitim / doğrulama / test görüntü sayısı | _doldurulacak_ |
-| mAP50 | _doldurulacak_ |
-| mAP50-95 | _doldurulacak_ |
-| OCR ile geçerli plaka okuma oranı | _doldurulacak_ |
+| Veri seti | Turkish Number Plates **v2** (2.246 özgün görüntü, artırma ile 5.484) |
+| Eğitim / doğrulama / test görüntü sayısı | 4.857 / 419 / 208 |
+| Model | YOLOv8n, 60 epoch, 640 px, Colab T4 GPU (~65 dk) |
+| Precision | 0,970 |
+| Recall | 0,966 |
+| mAP50 | 0,976 |
+| mAP50-95 | 0,838 |
+| Tespit süresi | 2,5 ms / görüntü (T4) |
+| OCR testi (12 rastgele test görüntüsü) | 8 geçerli, 2 yabancı plaka doğru reddedildi, 0 yanlış plaka |
+
+**Not:** İlk OCR testinde plakanın solundaki mavi TR şeridi bir karakter olarak okunup
+"38 PD 369" yerine "73 BPD 369" (geçerli görünen ama yanlış) plaka üretildi. `normalize_plate`
+artık ilk karakter atılmış hali de dener; iki farklı plaka eşit olasıysa "Okunamadı" döner.
+Başına fazladan karakter eklenmiş 20.000 simüle okumada yanlış plaka oranı %38 → %0,
+doğru okuma %0 → %44 oldu.

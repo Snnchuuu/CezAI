@@ -32,6 +32,23 @@ def test_normalize_invalid(raw):
     assert normalize_plate(raw) is None
 
 
+def test_tr_strip_read_as_extra_char_is_not_a_wrong_plate():
+    # Gerçek plaka "38 PD 369"; OCR soldaki mavi TR şeridini "7" okudu.
+    # Eskiden "73 BPD 369" (yanlış plaka) dönüyordu; artık belirsiz -> None.
+    assert normalize_plate("738PD369") is None
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("T34AB123", "34 AB 123"),     # başta fazladan karakter, tek anlamlı -> düzeltilir
+    ("134AB123", None),            # "34 AB 123" mü "13 AAB 123" mü belirsiz -> Okunamadı
+    ("06DL3633", "06 DL 3633"),    # normal plakalar etkilenmez
+    ("16DC628", "16 DC 628"),
+    ("06BH2305", "06 BH 2305"),
+])
+def test_leading_extra_char(raw, expected):
+    assert normalize_plate(raw) == expected
+
+
 def test_is_valid_turkish_plate():
     assert is_valid_turkish_plate("06 ABC 123")
     assert is_valid_turkish_plate("06ABC123")
