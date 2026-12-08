@@ -109,7 +109,7 @@ class DatabaseLoggingObserver(IViolationObserver):
             repo.add_violation(
                 track_id=violation.track_id,
                     vehicle_type=violation.vehicle_type,
-                    plate_number=violation.license_plate or "Okunamadı",
+                    plate_number=violation.license_plate,
                     speed=violation.speed,
                     speed_limit=violation.speed_limit,
                     fine_amount=violation.fine_amount,
