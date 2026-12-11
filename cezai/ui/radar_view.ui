@@ -1,0 +1,266 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ui version="4.0">
+ <class>RadarView</class>
+ <widget class="QWidget" name="RadarView">
+  <layout class="QVBoxLayout" name="radarLayout">
+   <property name="spacing">
+    <number>8</number>
+   </property>
+   <property name="leftMargin">
+    <number>0</number>
+   </property>
+   <property name="topMargin">
+    <number>0</number>
+   </property>
+   <property name="rightMargin">
+    <number>0</number>
+   </property>
+   <property name="bottomMargin">
+    <number>0</number>
+   </property>
+   <item>
+    <widget class="QLabel" name="modeBanner">
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="text">
+      <string>DEMO MODU · Sentetik görüntü ve test gözlemleri. Gerçek analiz veya DB kaydı yapılmaz.</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="metricsLayout">
+     <item>
+      <widget class="QFrame" name="vehicleCard">
+       <layout class="QVBoxLayout" name="vehicleCardLayout">
+        <item>
+         <widget class="QLabel" name="vehicleCaption">
+          <property name="text">
+           <string>GÖRÜNEN ARAÇ</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="vehicleCount">
+          <property name="text">
+           <string>0</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </item>
+     <item>
+      <widget class="QFrame" name="violationCard">
+       <layout class="QVBoxLayout" name="violationCardLayout">
+        <item>
+         <widget class="QLabel" name="violationCaption">
+          <property name="text">
+           <string>İHLAL BİLDİRİMİ</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="violationCount">
+          <property name="text">
+           <string>0</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </item>
+     <item>
+      <widget class="QFrame" name="limitCard">
+       <layout class="QVBoxLayout" name="limitCardLayout">
+        <item>
+         <widget class="QLabel" name="limitCaption">
+          <property name="text">
+           <string>HIZ LİMİTİ</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="limitValue">
+          <property name="text">
+           <string>Demo: 100 km/sa</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="controlsLayout">
+     <item>
+      <widget class="QComboBox" name="modeCombo">
+       <item>
+        <property name="text">
+         <string>Demo / sentetik</string>
+        </property>
+       </item>
+       <item>
+        <property name="text">
+         <string>Gerçek analiz</string>
+        </property>
+       </item>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="selectButton">
+       <property name="text">
+        <string>Video seç</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="fileLabel">
+       <property name="text">
+        <string>Video seçilmedi</string>
+       </property>
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Expanding" vsizetype="Preferred">
+         <horstretch>1</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="startButton">
+       <property name="text">
+        <string>Demoyu başlat</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="stopButton">
+       <property name="text">
+        <string>Durdur</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QSplitter" name="workSplitter">
+     <property name="orientation">
+      <enum>Qt::Vertical</enum>
+     </property>
+     <property name="childrenCollapsible">
+      <bool>false</bool>
+     </property>
+     <property name="handleWidth">
+      <number>5</number>
+     </property>
+     <widget class="QFrame" name="videoShell">
+      <layout class="QVBoxLayout" name="videoLayout">
+       <property name="leftMargin">
+        <number>12</number>
+       </property>
+       <property name="topMargin">
+        <number>10</number>
+       </property>
+       <property name="rightMargin">
+        <number>12</number>
+       </property>
+       <property name="bottomMargin">
+        <number>10</number>
+       </property>
+       <item>
+        <widget class="QLabel" name="previewMeta">
+         <property name="text">
+          <string>VİDEO ÖNİZLEME · Görüntü bekleniyor</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="videoLabel">
+         <property name="minimumSize">
+          <size>
+           <width>320</width>
+           <height>180</height>
+          </size>
+         </property>
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Ignored" vsizetype="Ignored">
+           <horstretch>0</horstretch>
+           <verstretch>1</verstretch>
+          </sizepolicy>
+         </property>
+         <property name="alignment">
+          <set>Qt::AlignCenter</set>
+         </property>
+         <property name="text">
+          <string>Görüntü akışı hazır olduğunda burada gösterilir.
+Demoyu başlatarak paneli deneyebilirsiniz.</string>
+         </property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="tablesPanel">
+      <layout class="QHBoxLayout" name="tablesLayout">
+       <item>
+        <layout class="QVBoxLayout" name="vehiclesLayout">
+         <item>
+          <widget class="QLabel" name="vehiclesTitle">
+           <property name="text">
+            <string>Tespit edilen araçlar</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QTableWidget" name="vehicleTable">
+           <property name="minimumSize">
+            <size>
+             <width>0</width>
+             <height>120</height>
+            </size>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <layout class="QVBoxLayout" name="violationsLayout">
+         <item>
+          <widget class="QLabel" name="violationsTitle">
+           <property name="text">
+            <string>Son ihlaller</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QTableWidget" name="violationTable">
+           <property name="minimumSize">
+            <size>
+             <width>0</width>
+             <height>120</height>
+            </size>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="alarmLabel">
+     <property name="text">
+      <string>● Alarm yok · Yeni ihlal bildirimi bekleniyor</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources />
+ <connections />
+</ui>

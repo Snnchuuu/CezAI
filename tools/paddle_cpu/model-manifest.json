@@ -1,0 +1,26 @@
+[
+  {
+    "file": "config.json",
+    "bytes": 17742,
+    "sha256": "e0f5ccc44fe86254956f27746058bc4cf88d86145668cecf22ba5dd962483c80",
+    "url": "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec/resolve/main/config.json"
+  },
+  {
+    "file": "inference.json",
+    "bytes": 217712,
+    "sha256": "820b2ee8e5072de5156c3d55124c2b03c82ef278d59f453f857c0789bacb4da1",
+    "url": "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec/resolve/main/inference.json"
+  },
+  {
+    "file": "inference.pdiparams",
+    "bytes": 7965915,
+    "sha256": "53cdc8b481a7394bb108f96d0fb3432b0a8f392e22c7d18f06dbb2d42b8b25f9",
+    "url": "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec/resolve/main/inference.pdiparams"
+  },
+  {
+    "file": "inference.yml",
+    "bytes": 6817,
+    "sha256": "0bbe984570f597af3638e50bdf2e8276f3ab26a61966096538b3b0d1849f5c84",
+    "url": "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec/resolve/main/inference.yml"
+  }
+]

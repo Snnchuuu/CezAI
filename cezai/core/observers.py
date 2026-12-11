@@ -30,6 +30,7 @@ class ViolationEvent:
     evidence_frame: Optional[np.ndarray] = None  # Optional frame capturing the violation, useful for evidence or logging.
     evidence_frame_path: Optional[str] = None  # Optional path to the saved evidence frame, useful for referencing the stored image.
     timestamp: datetime = field(default_factory=datetime.now)  #Using default_factory to set the timestamp to the current time when a ViolationEvent is created.
+    database_record_id: Optional[int] = None  # Set only after repository commit succeeds.
 
     @property
     def speed_excess(self) -> float:
@@ -101,12 +102,20 @@ class DatabaseLoggingObserver(IViolationObserver):
     """
     """Logs the violation event into the database."""
 
+    def __init__(self, session_factory=None, authorize=None):
+        # Optional injection keeps sessions thread-local and supports isolated tests.
+        self._session_factory = session_factory
+        self._authorize = authorize
+
     def on_violation(self, violation: ViolationEvent) -> None:
         """Logs the violation event into the database."""
-        db = SessionLocal()
+        db = SessionLocal() if self._session_factory is None else self._session_factory()
+        primary_error = None
         try:
+            if self._authorize is not None:
+                self._authorize(db)
             repo = SqlAlchemyViolationRepository(db)
-            repo.add_violation(
+            record = repo.add_violation(
                 track_id=violation.track_id,
                     vehicle_type=violation.vehicle_type,
                     plate_number=violation.license_plate,
@@ -116,12 +125,23 @@ class DatabaseLoggingObserver(IViolationObserver):
                     penalty_points=violation.penalty_points,
                     evidence_image_path=violation.evidence_frame_path,
                     video_id=violation.video_id,
+                    timestamp=violation.timestamp,
             )
-        except Exception:
-            db.rollback()
+            violation.database_record_id = record.id
+        except Exception as error:
+            primary_error = error
+            try:
+                db.rollback()
+            except Exception as cleanup:
+                error.add_note(f"Database rollback also failed: {cleanup!r}")
             raise
         finally:
-            db.close()
+            try:
+                db.close()
+            except Exception as cleanup:
+                if primary_error is None:
+                    raise
+                primary_error.add_note(f"Database close also failed: {cleanup!r}")
 
 
 

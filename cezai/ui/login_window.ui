@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>LoginWindow</class>
+ <widget class="QDialog" name="LoginWindow">
+  <property name="windowTitle"><string>CezAI | Güvenli giriş</string></property>
+  <property name="minimumSize"><size><width>500</width><height>560</height></size></property>
+  <property name="geometry"><rect><x>0</x><y>0</y><width>500</width><height>590</height></rect></property>
+  <layout class="QVBoxLayout" name="loginLayout">
+   <property name="spacing"><number>13</number></property><property name="leftMargin"><number>42</number></property><property name="rightMargin"><number>42</number></property><property name="topMargin"><number>32</number></property><property name="bottomMargin"><number>30</number></property>
+   <item><widget class="QLabel" name="brand"><property name="text"><string>CezAI</string></property></widget></item>
+   <item><widget class="QLabel" name="loginTitle"><property name="text"><string>Radar kontrol merkezine giriş</string></property></widget></item>
+   <item><widget class="QLabel" name="loginDescription"><property name="text"><string>Kullanıcı adınız ve şifrenizle oturum açın.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><widget class="QLabel" name="usernameLabel"><property name="text"><string>Kullanıcı adı</string></property><property name="buddy"><cstring>usernameEdit</cstring></property></widget></item>
+   <item><widget class="QLineEdit" name="usernameEdit"><property name="placeholderText"><string>Kullanıcı adınız</string></property><property name="maxLength"><number>256</number></property></widget></item>
+   <item><widget class="QLabel" name="passwordLabel"><property name="text"><string>Şifre</string></property><property name="buddy"><cstring>passwordEdit</cstring></property></widget></item>
+   <item><widget class="QLineEdit" name="passwordEdit"><property name="echoMode"><enum>QLineEdit::Password</enum></property><property name="maxLength"><number>256</number></property></widget></item>
+   <item><widget class="QLabel" name="confirmLabel"><property name="text"><string>Şifre tekrar</string></property><property name="buddy"><cstring>confirmEdit</cstring></property></widget></item>
+   <item><widget class="QLineEdit" name="confirmEdit"><property name="echoMode"><enum>QLineEdit::Password</enum></property><property name="maxLength"><number>256</number></property></widget></item>
+   <item><widget class="QCheckBox" name="showPassword"><property name="text"><string>Şifreyi göster</string></property></widget></item>
+   <item><widget class="QLabel" name="errorLabel"><property name="text"><string/></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><widget class="QPushButton" name="submitButton"><property name="text"><string>Giriş yap</string></property><property name="default"><bool>true</bool></property></widget></item>
+   <item><spacer name="loginStretch"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>10</height></size></property></spacer></item>
+   <item><widget class="QLabel" name="loginNote"><property name="text"><string>Yerel kimlik doğrulama · Parolalar bcrypt ile korunur.
+Radar demosu sentetik veri kullanır; gerçek analiz yapmaz.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+  </layout>
+ </widget>
+ <tabstops><tabstop>usernameEdit</tabstop><tabstop>passwordEdit</tabstop><tabstop>confirmEdit</tabstop><tabstop>showPassword</tabstop><tabstop>submitButton</tabstop></tabstops>
+ <resources/><connections/>
+</ui>

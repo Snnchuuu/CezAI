@@ -35,6 +35,10 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from cezai.core.exceptions import CezAIException
+from cezai.vision.plate_schedule import PlateReadSchedule
+from cezai.vision.ocr_strategies import (
+    IOCRStrategy, EasyOCRStrategy, OCRBackendError, preprocess_easyocr,
+)
 
 
 class PlateReadError(CezAIException):
@@ -86,13 +90,21 @@ def _format_plate(compact: str) -> str:
     return f"{match.group(1)} {match.group(2)} {match.group(3)}" if match else compact
 
 
-def _best_candidate(text: str) -> Optional[Tuple[int, str]]:
-    """Metin için formata uyan, en az düzeltme gerektiren adayı döndürür:
-    (düzeltme sayısı, bitişik plaka) ya da None."""
+def _plate_candidates(text: str) -> list[Tuple[int, str]]:
+    """Return supported repairs without inventing a province from letters."""
     if len(text) < 5 or len(text) > 8:
-        return None
+        return []
 
-    best: Optional[Tuple[int, str]] = None   # (düzeltme sayısı, aday plaka)
+    # FIX-PLATE-03: text consistency cannot prove country; keep literal province
+    # digits. O/D -> 0 needs a native second digit and a native letter boundary.
+    if not text[:2].isdigit() and not (
+            text[0] in "OD" and text[1] in "123456789" and text[2] in _PLATE_LETTERS):
+        return []
+    # A trailing letter may be a foreign suffix, not a misread final digit.
+    if not text[-1].isdigit():
+        return []
+
+    candidates = []
     for letter_count in (1, 2, 3):
         number_count = len(text) - 2 - letter_count
         if number_count < 2:
@@ -119,10 +131,18 @@ def _best_candidate(text: str) -> Optional[Tuple[int, str]]:
 
         candidate = "".join(fixed_chars)
         if ok and is_valid_turkish_plate(candidate):
-            if best is None or changes < best[0]:
-                best = (changes, candidate)
+            candidates.append((changes, candidate))
 
-    return best
+    return candidates
+
+
+def _best_candidate(text: str) -> Optional[Tuple[int, str]]:
+    candidates = _plate_candidates(text)
+    if not candidates:
+        return None
+    cost = min(changes for changes, _ in candidates)
+    best = {plate for changes, plate in candidates if changes == cost}
+    return (cost, best.pop()) if len(best) == 1 else None
 
 
 def normalize_plate(raw_text: str) -> Optional[str]:
@@ -149,26 +169,24 @@ def normalize_plate(raw_text: str) -> Optional[str]:
     if len(text) < 5 or len(text) > 8:
         return None
 
-    best = _best_candidate(text)
+    candidates = _plate_candidates(text)
 
     # Plakanın solundaki mavi TR şeridi bazen fazladan bir karakter olarak okunur:
     # "38 PD 369" -> "738PD369" -> "73 BPD 369" (geçerli görünen ama YANLIŞ plaka).
     # Bu yüzden ilk karakter atılmış hali de denenir; atmanın bedeli 1 düzeltme sayılır.
-    if len(text) >= 7:
-        dropped = _best_candidate(text[1:])
-        if dropped is not None:
-            dropped = (dropped[0] + 1, dropped[1])
-            if best is None or dropped[0] < best[0]:
-                best = dropped
-            elif dropped[0] == best[0] and dropped[1] != best[1]:
-                # İki farklı plaka eşit derecede olası: yanlış araca ceza yazmamak için okuma
-                return None
-
-    return _format_plate(best[1]) if best else None
+    # Retain the existing numeric/TR-strip ambiguity guard, but do not discard
+    # arbitrary foreign city letters merely to find a Turkish-looking substring.
+    if len(text) >= 7 and (text[0].isdigit() or text[0] == "T"):
+        candidates.extend((cost + 1, plate) for cost, plate in _plate_candidates(text[1:]))
+    if not candidates:
+        return None
+    minimum = min(cost for cost, _ in candidates)
+    best = {plate for cost, plate in candidates if cost == minimum}
+    return _format_plate(best.pop()) if len(best) == 1 else None
 
 
 class PlateReader:
-    """YOLOv8 (plaka tespiti) + EasyOCR (metin okuma) ile araç plakalarını okur."""
+    """YOLO plaka tespiti ve seçilebilir OCR; varsayılan motor EasyOCR'dır."""
 
     def __init__(
         self,
@@ -176,14 +194,25 @@ class PlateReader:
         confidence_threshold: float = 0.40,        # Bu değerin altındaki plaka kutuları yok sayılır
         min_ocr_confidence: float = 0.30,          # OCR güveni bunun altındaysa sonuç "Okunamadı" olur
         device: Optional[str] = None,              # 'cpu' veya 'cuda'. None ise otomatik seçilir
-        read_every_n_frames: int = 5,              # update(): aynı araç kaç karede bir okunsun
-        max_reads_per_track: int = 8,              # update(): bir araç en fazla kaç kez okunsun
+        read_every_n_frames: int = 5,              # update(): OCR için en kısa kare aralığı
+        max_reads_per_track: int = 8,              # Temel OCR kotası; belirgin büyümede en çok 2 ek okuma
         min_votes: int = 2,                        # update(): aynı plaka kaç kez okununca kesinleşsin
+        ocr_model_directory: Optional[str] = None,
+        download_enabled: bool = False,
+        smart_scheduling: bool = True,
+        ocr_strategy: Optional[IOCRStrategy] = None,
+        small_plate_reads_per_track: int = 0,
+        departing_confirmation: bool = False,
     ):
+        if (isinstance(small_plate_reads_per_track, bool)
+                or not isinstance(small_plate_reads_per_track, int)
+                or not 0 <= small_plate_reads_per_track <= 2):
+            raise ValueError("small_plate_reads_per_track must be 0, 1 or 2.")
+        if not isinstance(departing_confirmation, bool):
+            raise ValueError("departing_confirmation must be a boolean.")
         # Ağır kütüphaneler burada içe aktarılır. Böylece yukarıdaki saf fonksiyonlar
         # (normalize_plate, is_valid_turkish_plate) bu kütüphaneler olmadan da test edilebilir.
         try:
-            import easyocr
             import torch
             from ultralytics import YOLO
         except ImportError as error:
@@ -203,15 +232,25 @@ class PlateReader:
         self.read_every_n_frames = read_every_n_frames
         self.max_reads_per_track = max_reads_per_track
         self.min_votes = min_votes
+        self.smart_scheduling = smart_scheduling
+        self._schedules: dict[int, PlateReadSchedule] = {}
+        self.small_plate_reads_per_track = small_plate_reads_per_track
+        self.departing_confirmation = departing_confirmation
 
         # track_id -> okunan geçerli plakalar ve sayıları (çoğunluk oyu için)
         self._votes: dict[int, Counter] = {}
         self._attempts: dict[int, int] = {}      # track_id -> kaç kez okuma denendi
         self._last_frame: dict[int, int] = {}    # track_id -> en son hangi karede okundu
 
-        # EasyOCR okuyucusu bir kez oluşturulur; her karede yeniden oluşturmak çok yavaş olur.
-        # Türk plakalarında sadece Latin harfleri ve rakamlar olduğu için "en" yeterli.
-        self.ocr = easyocr.Reader(["en"], gpu=self.device.startswith("cuda"))
+        # FIX-PLATE-04: selection is explicit; existing callers still use EasyOCR.
+        try:
+            self.ocr_strategy = ocr_strategy if ocr_strategy is not None else EasyOCRStrategy(
+                gpu=self.device.startswith("cuda"), model_directory=ocr_model_directory,
+                download_enabled=download_enabled, preprocess=self._preprocess)
+        except (ImportError, RuntimeError, OSError) as error:
+            raise PlateReadError(f"OCR başlatılamadı: {error}") from error
+        # Retain the legacy EasyOCR handle for callers that instrument .readtext.
+        self.ocr = getattr(self.ocr_strategy, "reader", None)
 
     def detect_plate(self, vehicle_crop: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
         """Araç kırpıntısı içindeki en güvenilir plaka kutusunu bulur.
@@ -240,48 +279,36 @@ class PlateReader:
     @staticmethod
     def _preprocess(plate_crop: np.ndarray) -> np.ndarray:
         """Plaka görüntüsünü OCR'a hazırlar: gri tonlama + büyütme + kontrast artırma."""
-        import cv2
-
-        # Renk bilgisi OCR'a katkı sağlamaz, gri tonlamaya çevir
-        gray = cv2.cvtColor(plate_crop, cv2.COLOR_BGR2GRAY) if plate_crop.ndim == 3 else plate_crop
-
-        # Videodaki plakalar genelde çok küçüktür; 60 pikselden kısa ise büyüt
-        height = gray.shape[0]
-        if height < 60:
-            scale = 60 / max(height, 1)
-            gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-
-        # CLAHE: bölgesel kontrast artırma. Gölgeli veya parlayan plakalarda harfleri belirginleştirir
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        return clahe.apply(gray)
+        return preprocess_easyocr(plate_crop)
 
     def read_text(self, plate_crop: np.ndarray) -> PlateResult:
         """Kırpılmış bir plaka görüntüsündeki metni okur."""
         if plate_crop is None or plate_crop.size == 0:
             return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
 
-        processed = self._preprocess(plate_crop)
-
-        # allowlist: OCR'ın sadece büyük harf ve rakam üretmesini sağlar (küçük harf, sembol vb. çıkmaz)
-        ocr_results = self.ocr.readtext(
-            processed,
-            allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-            detail=1,   # kutu, metin ve güven skorunu birlikte döndür
-        )
-        if not ocr_results:
-            return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
-
-        # EasyOCR plakayı parça parça okuyabilir ("06" ve "ABC 123" gibi).
-        # Parçaları soldan sağa sıralayıp birleştiriyoruz.
-        ocr_results.sort(key=lambda item: item[0][0][0])   # item[0][0][0] = parçanın sol üst x'i
-        raw_text = "".join(text for _, text, _ in ocr_results)
-        confidence = float(np.mean([conf for _, _, conf in ocr_results]))
+        strategy = getattr(self, "ocr_strategy", None)
+        if strategy is None:
+            strategy = EasyOCRStrategy(reader=self.ocr, preprocess=self._preprocess)
+        elif isinstance(strategy, EasyOCRStrategy):
+            strategy.reader = self.ocr
+        try:
+            reading = strategy.read(plate_crop)
+        except OCRBackendError as error:
+            raise PlateReadError(str(error)) from error
+        raw_text, confidence = reading.raw_text, reading.confidence
 
         plate = normalize_plate(raw_text)
-        if plate is None or confidence < self.min_ocr_confidence:
+        if (plate is None or not np.isfinite(confidence) or not 0 <= confidence <= 1
+                or confidence < self.min_ocr_confidence):
             # Formata uymuyor veya OCR emin değil: yanlış plakaya ceza yazmamak için "Okunamadı"
             return PlateResult(text=UNREADABLE, is_valid=False, confidence=confidence, raw_text=raw_text)
         return PlateResult(text=plate, is_valid=True, confidence=confidence, raw_text=raw_text)
+
+    def close(self) -> None:
+        """Release an optional worker; EasyOCR's default strategy needs no worker."""
+        strategy = getattr(self, "ocr_strategy", None)
+        if strategy is not None:
+            strategy.close()
 
     def read(self, frame: np.ndarray, vehicle_bbox: Tuple[int, int, int, int]) -> PlateResult:
         """Tam akış: karedeki araç kutusu -> plaka kutusu -> plaka metni.
@@ -293,14 +320,9 @@ class PlateReader:
         Returns:
             PlateResult: Plaka metni (veya "Okunamadı") ve plakanın TÜM KAREDEKİ kutusu.
         """
-        # Kutu kare sınırlarının dışına taşıyorsa kırp; yoksa numpy dilimleme hatalı sonuç verir
-        height, width = frame.shape[:2]
-        vx1, vy1, vx2, vy2 = map(int, vehicle_bbox)   # tracker float verebilir, dilimleme için int şart
-        vx1, vy1 = max(0, vx1), max(0, vy1)
-        vx2, vy2 = min(width, vx2), min(height, vy2)
-        if vx2 <= vx1 or vy2 <= vy1:                  # kutu tamamen kare dışında
+        vehicle_crop, vx1, vy1 = self._vehicle_crop(frame, vehicle_bbox)
+        if vehicle_crop.size == 0:
             return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
-        vehicle_crop = frame[vy1:vy2, vx1:vx2]   # numpy'de sıra [satır (y), sütun (x)]
 
         plate_box = self.detect_plate(vehicle_crop)
         if plate_box is None:
@@ -308,11 +330,51 @@ class PlateReader:
 
         px1, py1, px2, py2 = plate_box
         result = self.read_text(vehicle_crop[py1:py2, px1:px2])
-
-        # Plaka kutusu araç kırpıntısına göreydi; aracın sol üst köşesini ekleyerek
-        # tüm kareye göre koordinata çeviriyoruz (ekrana çizmek ve kanıt fotoğrafı için gerekli)
         result.bbox = (vx1 + px1, vy1 + py1, vx1 + px2, vy1 + py2)
         return result
+
+    @staticmethod
+    def _vehicle_crop(frame, vehicle_bbox):
+        """Share identical clipped coordinates between direct and scheduled reads."""
+        height, width = frame.shape[:2]
+        vx1, vy1, vx2, vy2 = map(int, vehicle_bbox)   # tracker float verebilir, dilimleme için int şart
+        vx1, vy1 = max(0, vx1), max(0, vy1)
+        vx2, vy2 = min(width, vx2), min(height, vy2)
+        if vx2 <= vx1 or vy2 <= vy1:                  # kutu tamamen kare dışında
+            return frame[0:0, 0:0], vx1, vy1
+        return frame[vy1:vy2, vx1:vx2], vx1, vy1
+
+    def _scheduled_update(self, track_id, frame, vehicle_bbox, frame_idx):
+        # FIX-PLATE-01: missing/tiny detections spend probes, not OCR attempts.
+        if self.is_confirmed(track_id):
+            return self.get_plate(track_id)
+        schedule = self._schedules.setdefault(track_id, PlateReadSchedule())
+        crop, _, _ = self._vehicle_crop(frame, vehicle_bbox)
+        interval = max(1, self.read_every_n_frames)
+        pending = bool(self.get_plate(track_id))
+        if crop.size == 0 or not schedule.probe_due(
+                frame_idx, crop.shape[0] * crop.shape[1], interval, self.max_reads_per_track,
+                early_departing=getattr(self, "departing_confirmation", False),
+                pending_confirmation=pending):
+            return self.get_plate(track_id)
+        box = self.detect_plate(crop)
+        schedule.last_detection_found = box is not None
+        if box is None:
+            return self.get_plate(track_id)
+        x1, y1, x2, y2 = box
+        # Clamp detector boxes too; negative numpy indices would wrap the crop.
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(crop.shape[1], x2), min(crop.shape[0], y2)
+        if not schedule.ocr_due(frame_idx, x2 - x1, y2 - y1, interval, self.max_reads_per_track,
+                small_budget=getattr(self, "small_plate_reads_per_track", 0),
+                early_confirmation=schedule.last_probe_early and pending):
+            return self.get_plate(track_id)
+        self._attempts[track_id] = schedule.reads
+        self._last_frame[track_id] = frame_idx
+        result = self.read_text(crop[y1:y2, x1:x2])
+        if result.is_valid:
+            self._votes.setdefault(track_id, Counter())[result.text] += 1
+        return self.get_plate(track_id)
 
     def read_many(self, frame: np.ndarray, vehicle_bboxes: List[Tuple[int, int, int, int]]) -> List[PlateResult]:
         """Aynı karedeki birden fazla aracın plakasını okur."""
@@ -328,19 +390,22 @@ class PlateReader:
     ) -> Optional[str]:
         """Bir aracın plakasını birkaç karede bir okur ve şu anki en olası plakayı döndürür.
 
-        Her karede okumak yerine `read_every_n_frames` karede bir, en fazla
-        `max_reads_per_track` kez okur. Aynı plaka `min_votes` kez okununca
-        kesinleşir ve o araç bir daha okunmaz.
+        Akıllı zamanlama küçük plakalar için OCR hakkını korur; tespit bütçesi
+        ayrıdır. OCR en fazla `max_reads_per_track` kez ve ancak belirgin kalite
+        artışında iki ek kez denenir. `smart_scheduling=False` eski zamanlamayı
+        korur. Aynı plaka `min_votes` kez okununca tekrar okuma durur.
 
         Returns:
             Optional[str]: En çok okunan geçerli plaka; henüz okunamadıysa None
             (ViolationEvent.license_plate'e doğrudan verilebilir).
         """
+        if getattr(self, "smart_scheduling", False):
+            return self._scheduled_update(track_id, frame, vehicle_bbox, frame_idx)
         attempts = self._attempts.get(track_id, 0)
         last = self._last_frame.get(track_id)
         should_read = (
             attempts < self.max_reads_per_track
-            and (last is None or frame_idx - last >= self.read_every_n_frames)
+            and (last is None or frame_idx > last and frame_idx - last >= self.read_every_n_frames)
             and not self.is_confirmed(track_id)
         )
         if should_read:
@@ -366,12 +431,14 @@ class PlateReader:
         self._votes.pop(track_id, None)
         self._attempts.pop(track_id, None)
         self._last_frame.pop(track_id, None)
+        getattr(self, "_schedules", {}).pop(track_id, None)
 
     def reset(self) -> None:
         """Yeni videoya geçerken tüm araç verilerini temizler."""
         self._votes.clear()
         self._attempts.clear()
         self._last_frame.clear()
+        getattr(self, "_schedules", {}).clear()
 
     @staticmethod
     def label(plate: Optional[str]) -> str:

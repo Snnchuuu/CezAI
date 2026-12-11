@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>CalibrationView</class>
+ <widget class="QWidget" name="CalibrationView">
+  <layout class="QVBoxLayout" name="calibrationLayout">
+   <property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><property name="spacing"><number>14</number></property>
+   <item><widget class="QLabel" name="instructionsLabel"><property name="text"><string>1: üst/uzak sol → 2: üst/uzak sağ → 3: alt/yakın sağ → 4: alt/yakın sol.
+Genişlik 1–2 kenarıdır; uzunluk 2–3 yönündedir. Noktaları yol düzlemi üzerinde seçin. Fiziksel yol ölçülerini kullanın; doğrulanmamış ölçülerden hesaplanan hızlar tahmini simülasyon sonuçlarıdır.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><widget class="QLabel" name="sourceLabel"><property name="text"><string>Önce radar ekranındaki “Video seç” düğmesini kullanın.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><widget class="QFrame" name="imageContainer"><layout class="QVBoxLayout" name="imageLayout"><property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property></layout></widget></item>
+   <item><widget class="QLabel" name="pointInstruction"><property name="text"><string>İlk video karesi bekleniyor.</string></property></widget></item>
+   <item><widget class="QLabel" name="pointsLabel"><property name="text"><string>Seçilen nokta yok.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><layout class="QHBoxLayout" name="measureLayout">
+    <item><widget class="QLabel" name="widthLabel"><property name="text"><string>Yol genişliği (m)</string></property><property name="buddy"><cstring>widthInput</cstring></property></widget></item>
+    <item><widget class="QDoubleSpinBox" name="widthInput"><property name="decimals"><number>2</number></property><property name="maximum"><double>100000.000</double></property><property name="specialValueText"><string>Ölçüyü girin</string></property></widget></item>
+    <item><widget class="QLabel" name="lengthLabel"><property name="text"><string>Ölçüm alanı uzunluğu (m)</string></property><property name="buddy"><cstring>lengthInput</cstring></property></widget></item>
+    <item><widget class="QDoubleSpinBox" name="lengthInput"><property name="decimals"><number>2</number></property><property name="maximum"><double>100000.000</double></property><property name="specialValueText"><string>Ölçüyü girin</string></property></widget></item>
+   </layout></item>
+   <item><layout class="QHBoxLayout" name="actionLayout">
+    <item><widget class="QPushButton" name="undoButton"><property name="text"><string>Son noktayı geri al</string></property></widget></item>
+    <item><widget class="QPushButton" name="clearButton"><property name="text"><string>Tüm noktaları temizle</string></property></widget></item>
+    <item><spacer name="actionSpace"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>30</width><height>20</height></size></property></spacer></item>
+    <item><widget class="QPushButton" name="applyButton"><property name="text"><string>Kalibrasyonu uygula</string></property></widget></item>
+   </layout></item>
+   <item><widget class="QLabel" name="calibrationStatus"><property name="text"><string>Kalibrasyon uygulanmadı. Gerçek analiz etkin değildir.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+  </layout>
+ </widget>
+ <resources/><connections/>
+</ui>

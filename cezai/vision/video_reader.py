@@ -22,10 +22,13 @@ class VideoReader:
 
         self._cap = cv2.VideoCapture(str(self.source_path))
         if not self._cap.isOpened():
+            # Preview initialization failures must release the acquired capture.
+            self._cap.release()
             raise VideoReadError(f"Failed to open video file with opencv: {self.source_path}")
 
         self._fps = float(self._cap.get(cv2.CAP_PROP_FPS))
         if self._fps <= 0 or np.isnan(self._fps):
+            self._cap.release()
             raise VideoReadError(f"Invalid FPS value: {self._fps} for video file: {self.source_path}")
 
         self._frame_count = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT))

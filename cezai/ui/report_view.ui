@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0"><class>ReportView</class><widget class="QWidget" name="ReportView">
+<layout class="QVBoxLayout" name="reportLayout">
+<item><widget class="QLabel" name="disclaimer"><property name="text"><string>Eğitim amaçlı radar simülasyonu raporlarıdır. Resmî trafik cezası belgesi değildir.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+<item><layout class="QHBoxLayout" name="filters">
+<item><widget class="QLineEdit" name="plateFilter"><property name="placeholderText"><string>Plaka ile filtrele</string></property></widget></item>
+<item><widget class="QCheckBox" name="dateFilter"><property name="text"><string>Tarih aralığı</string></property></widget></item>
+<item><widget class="QDateTimeEdit" name="startDate"><property name="calendarPopup"><bool>true</bool></property><property name="displayFormat"><string>dd.MM.yyyy HH:mm:ss</string></property></widget></item>
+<item><widget class="QDateTimeEdit" name="endDate"><property name="calendarPopup"><bool>true</bool></property><property name="displayFormat"><string>dd.MM.yyyy HH:mm:ss</string></property></widget></item>
+<item><widget class="QPushButton" name="searchButton"><property name="text"><string>Listele / Yenile</string></property></widget></item>
+</layout></item>
+<item><widget class="QLabel" name="summaryLabel"><property name="text"><string>0 kayıt · Toplam: 0,00 TL</string></property></widget></item>
+<item><widget class="QTableWidget" name="reportTable"/></item>
+<item><layout class="QHBoxLayout" name="actions">
+<item><widget class="QPushButton" name="pdfButton"><property name="text"><string>Seçili ihlali PDF aktar</string></property></widget></item>
+<item><widget class="QPushButton" name="excelButton"><property name="text"><string>Filtrelenen tüm kayıtları Excel aktar</string></property></widget></item>
+<item><widget class="QPushButton" name="cancelButton"><property name="text"><string>İşlemi durdur</string></property></widget></item>
+</layout></item>
+<item><widget class="QLabel" name="reportStatus"><property name="text"><string>Rapor sorgusu bekleniyor.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+</layout></widget><resources/><connections/></ui>

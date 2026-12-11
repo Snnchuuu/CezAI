@@ -1,154 +1,179 @@
-# CezAI 🚗⚡📸
-> **Yapay Zeka Destekli Otoyol Hız Takip ve Dinamik Ceza Yönetim Sistemi**  
-> *AI-Driven Highway Vehicle Speed Tracking and Dynamic Penalty Enforcement System*
+# CezAI
 
-[![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)
-[![OpenCV](https://img.shields.io/badge/OpenCV-Computer%20Vision-red.svg)](https://opencv.org/)
-[![YOLOv8](https://img.shields.io/badge/Ultralytics-YOLOv8-green.svg)](https://github.com/ultralytics/ultralytics)
-[![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-orange.svg)](https://www.sqlalchemy.org/)
-[![PyQt6](https://img.shields.io/badge/GUI-PyQt6-brightgreen.svg)](https://riverbankcomputing.com/software/pyqt/)
-[![Architecture](https://img.shields.io/badge/Design_Patterns-OOP-purple.svg)](#yazılım-mimarisi-ve-tasarım-kalıpları)
+Python 3.12 / PyQt6 ile kayıtlı trafik videolarında araç takibi, kalibrasyon,
+tahmini hız, proje ceza politikası, ihlal arşivi ve PDF/Excel gösterimi sunan
+üniversite projesidir. Resmî radar/ceza sistemi değildir. Fiziksel saha hız
+doğruluğu doğrulanmadı; bütün videolarda gerçek zamanlı FPS garanti edilmez.
 
----
+## Hızlı Başlangıç
 
-## 📌 Proje Hakkında (About the Project)
+Gereksinimler:
+- Windows x64
+- Python 3.12 x64 ve Python Launcher
+- İlk kurulum için internet bağlantısı
+- Yeterli boş disk alanı
 
-**CezAI**, sisteme yüklenen önceden kaydedilmiş otoyol video dosyaları (`.mp4`, `.avi`) üzerinden gerçek zamanlı bilgisayarlı görü ve derin öğrenme modelleriyle araçları takip eden, piksel-metre perspektif kalibrasyonuyla (**Homography**) milisaniye hassasiyetinde hız ölçen akıllı bir trafik denetleme ve yönetim yazılımıdır.
+Projeyi indirdikten sonra start.bat dosyasına çift tıklayın.
 
-> [!NOTE]
-> **Tamamen Yazılım Tabanlı Mimari (Pure Software):**  
-> Proje kesinlikle fiziksel kamera donanımı, radar sensörü veya IoT cihazı gerektirmez. Masaüstü arayüzü (PyQt6) üzerinden seçilen standart video dosyaları OpenCV `VideoCapture` ile kare kare işlenir.
+İlk açılışta gerekli Python ortamları, kütüphaneler,
+YOLO, EasyOCR ve PaddleOCR modelleri otomatik hazırlanır.
 
-Yasal hız limitini aşan araçlar tespit edildiğinde; araç sınıfına (otomobil, kamyon, otobüs, motosiklet) özgü yasal limitler dinamik olarak devreye girer. **2918 sayılı Karayolları Trafik Kanunu** baremlerine göre kademeli para ve ceza puanı hesaplanır, görsel kanıtlar (video karesi ve ihlal fotoğrafı) ile birlikte ilişkisel veritabanına loglanır.
+Uyumlu NVIDIA sürücüsü varsa CUDA, aksi durumda CPU
+sürümü tercih edilir.
 
-### 👥 Proje Ekibi (Gazi CENG - BM201 İleri Programlama)
-- **Sinan Gün** — `25118080047`
-- **Hasan Can Bayındır** — `23118080091`
-- **İsmail Can Anlaş** — `24118080098`
-- **Ahmet Kıymık** — `24118080704`
+Sonraki açılışlarda kurulum adımları atlanır.
 
----
+Kurulum kontrollerini tekrarlamak için:
+    .\start.bat --repair
 
-## 🏗️ Sistem Mimarisi (Architecture)
+Onarım modu veritabanını silmez. Bozuk Paddle ortamını
+otomatik olarak silip yeniden oluşturmaz.
 
-```mermaid
-flowchart TD
-    VideoInput["🎥 Canlı Video Akışı / MOBESE"] --> Preprocess["⚙️ Ön İşleme & Perspektif Dönüşümü (Homography)"]
-    Preprocess --> Detector["🧠 YOLOv8 Araç Tespiti (Car, Truck, Bus, Moto)"]
-    Detector --> Factory["🏭 VehicleFactory (OOP Dinamik Üretim)"]
-    Factory --> Tracker["🎯 ByteTrack Çoklu Nesne Takibi"]
-    Tracker --> SpeedCalc["⏱️ Hız Hesaplama Motoru (v = Δd / Δt)"]
-    SpeedCalc --> ThresholdCheck{"⚡ Hız Sınırı Aşıldı mı?"}
-    
-    ThresholdCheck -- "Hayır (Hız Normal)" --> Monitor["🟢 Canlı Radar Paneli (Yeşil Çerçeve)"]
-    ThresholdCheck -- "Evet (İhlal Tespit Edildi)" --> ViolationEvent["🚨 ViolationSubject (Olay Yayıncısı)"]
-    
-    ViolationEvent --> Strategy["📐 Strategy Pattern: HighwayPenaltyStrategy"]
-    Strategy --> Observer1["💾 DatabaseLoggerObserver (SQLAlchemy ORM)"]
-    Strategy --> Observer2["🔔 UIAlarmObserver (PyQt6 Sesli/Görsel Alarm)"]
-    
-    Observer1 --> DB[(🗄️ PostgreSQL / SQLite Veritabanı)]
-    Observer2 --> OperatorCockpit["🖥️ Trafik Denetim Memuru Kokpiti (PyQt6)"]
+Ortak admin bilgileri ekip içinde ayrıca paylaşılır.
+EasyOCR varsayılandır. PaddleOCR arayüzden seçilebilir.
+
+Başlatıcı geliştirme bilgisayarında doğrulanmıştır.
+Başka bir temiz bilgisayarda kurulum ve tam çevrimdışı
+analiz henüz doğrulanmamıştır.
+
+## Alternatif manuel kurulum (Windows x64, Python 3.12)
+
+Proje kökünde PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+# CPU seçeneği:
+.\.venv\Scripts\python.exe -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# Test bağımlılıkları:
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 ```
 
----
+NVIDIA GPU için CPU komutu yerine sürücü uyumluluğunu kontrol ederek:
 
-## 🧩 Nesne Yönelimli Programlama & Tasarım Kalıpları (OOP & Patterns)
-
-Proje, **BM201 İleri Programlama** standartlarına uygun kurumsal nesne yönelimli mimariyle yapılandırılmıştır:
-
-1. **Encapsulation (Kapsülleme):**  
-   Hız, plaka, ihlal zamanı ve ceza tutarı gibi kritik nitelikler private/protected (`_speed`, `_plate`) tutulur. Erişim `@property` ve iş kurallı setter mekanizmalarıyla doğrulanır; negatif veya mantıksız hız değerleri özel exception fırlatır.
-
-2. **Inheritance & Polymorphism (Kalıtım ve Çok Biçimlilik):**  
-   - `Vehicle` soyut sınıfından (`Car`, `Truck`, `Bus`, `Motorcycle`) türetilir.
-   - Her araç sınıfı `get_speed_limit()` ve `calculate_excess_ratio()` metotlarını kendi yasal hız kurallarına göre override eder (örn. Otomobil için 140 km/s, Kamyon için 90 km/s).
-   - Kullanıcı hiyerarşisinde `User` soyut sınıfından `Admin` ve `Operator` türetilir.
-
-3. **Strategy Pattern (Strateji Kalıbı):**  
-   Ceza hesaplama mantığı `IPenaltyStrategy` arayüzü ile soyutlanmıştır. Yasal düzenleme baremlerine göre:
-   - **1. Kademe (%10 - %30 Aşım):** 1.506 TL para cezası, 10 ceza puanı
-   - **2. Kademe (%30 - %50 Aşım):** 3.135 TL para cezası, 15 ceza puanı
-   - **3. Kademe (%50 ve Üzeri Aşım):** 6.439 TL para cezası, 20 ceza puanı
-
-4. **Observer Pattern (Gözlemci Kalıbı):**  
-   Hız ihlali oluştuğunda `ViolationSubject`, kayıtlı tüm gözlemcileri (`DatabaseLoggerObserver`, `UIAlarmObserver`) asenkron olarak tetikler. Gevşek bağlılık (loose coupling) sağlanır.
-
-5. **Factory Pattern (Fabrika Kalıbı):**  
-   YOLO modelinden gelen etiketlere (`car`, `truck`, `bus`, `motorcycle`) göre uygun nesnelerin çalışma zamanında oluşturulmasını `VehicleFactory` yönetir.
-
-6. **Repository Pattern (Depo Kalıbı):**  
-   Veritabanı CRUD operasyonları `IViolationRepository` arayüzü ve `SqlAlchemyViolationRepository` somut sınıfı ile iş mantığından tamamen soyutlanmıştır.
-
----
-
-## 📂 Dizin Yapısı (Project Structure)
-
-```text
-CezAI/
-├── docs/                         # Resmi Proje Proposal ve RoadMap belgeleri
-│   ├── BM201_CezAI_Project_Proposal.docx
-│   ├── BM201_CezAI_Project_Proposal.pdf
-│   ├── BM201_CezAI_Project_RoadMap.docx
-│   └── BM201_CezAI_Project_RoadMap.pdf
-├── src/
-│   ├── core/                     # Çekirdek arayüzler, istisnalar ve gözlemciler
-│   │   ├── exceptions.py
-│   │   ├── interfaces.py
-│   │   └── observers.py
-│   ├── models/                   # Araç ve ihlal veri modelleri (OOP)
-│   │   ├── vehicle.py
-│   │   ├── violation.py
-│   │   └── user.py
-│   ├── vision/                   # Bilgisayarlı görü, homografi ve nesne tespiti
-│   │   ├── calibration.py
-│   │   ├── detector.py
-│   │   └── tracker.py
-│   ├── rules/                    # Ceza hesaplama kuralları (Strategy Pattern)
-│   │   └── penalty_engine.py
-│   ├── database/                 # SQLAlchemy ORM ve Repository katmanı
-│   │   ├── connection.py
-│   │   ├── models.py
-│   │   └── repository.py
-│   └── gui/                      # PyQt6 Masaüstü Yönetim Kokpiti
-│       ├── main_window.py
-│       └── views/
-│           ├── live_radar.py
-│           └── violations_view.py
-├── tests/                        # Pytest birim ve entegrasyon testleri
-│   ├── test_vehicles.py
-│   ├── test_penalty_strategy.py
-│   └── test_observer.py
-├── requirements.txt
-├── .gitignore
-└── README.md
+```powershell
+.\.venv\Scripts\python.exe -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
 ```
 
----
+İki PyTorch komutundan yalnız uygun olanını kullanın. Detector ve EasyOCR CUDA
+kullanılabilirliğini otomatik seçer; CPU-only PyTorch CPU yolunu seçer. Ayrı Paddle
+worker daima CPU'dur. Komutlar [resmî sürüm tablosuna](https://pytorch.org/get-started/previous-versions/#v2110)
+dayanır. requirements doğrudan bağımlılıkları doğrulanan sürümlere pinler; tam
+transitif hash kilidi değildir. Başka temiz makine kurulumu henüz doğrulanmadı.
+Geçici video indirme araçları ve Paddle zorunlu bağımlılık değildir.
 
-## 🚀 Kurulum ve Çalıştırma (Quickstart)
+## Model ve video hazırlığı
 
-### 1. Depoyu Klonlayın
-```bash
-git clone git@github.com:Snnchuuu/CezAI.git
-cd CezAI
+- `models/plate_best.pt` ekip plaka modelidir; Git **takip eder**. `*.pt` ignore
+  kuralı mevcut dosyayı takipten çıkarmaz. Ağırlığı değiştirmeyin.
+- `models/yolov8n.pt` ayrıca hazırlanmalı; takip edilmez. Resmî
+  [Ultralytics YOLOv8](https://docs.ultralytics.com/models/yolov8/) ağırlığı için
+  kontrollü hazırlık adımında `python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"`
+  çalıştırıp indirilen dosyayı `models/` altına koyabilirsiniz. Uygulama eksik
+  ağırlığın analiz sırasında otomatik indirilmesine güvenmez.
+- EasyOCR yerel `craft_mlt_25k.pth` ve `english_g2.pth` modellerini ister.
+  Ayrı hazırlık: `python -c "import easyocr; easyocr.Reader(['en'], gpu=False)"`.
+  Kaynak [resmî EasyOCR](https://github.com/JaidedAI/EasyOCR) indirmesidir.
+  Normal analiz indirmeyi kapatır. Varsayılan `%USERPROFILE%/.EasyOCR/model`;
+  `EASYOCR_MODULE_PATH` cache üst dizinini değiştirebilir.
+- Videolar Git'e dahil değildir; lisansını kontrol ettiğiniz dosyaları `videos/`
+  altına koyun veya arayüzden seçin. Dört yerel test videosu: vehicles.mp4,
+  vehicles-2.mp4, turkish-test.mp4, turkish-rear-test.mp4.
+- PDF Unicode TTF ister: Windows Arial, Linux DejaVu/Liberation veya
+  `CEZAI_REPORT_FONT` ile belirtilen TTF kullanılır.
+
+## Başlatma ve ortak admin
+
+```powershell
+.\.venv\Scripts\python.exe -m cezai.ui
 ```
 
-### 2. Sanal Ortam Oluşturun ve Paketleri Yükleyin
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
+Standart giriş noktası yeni ve boş SQLite DB'de tek ortak admin'i otomatik,
+idempotent oluşturur. Kaynak yalnız bcrypt doğrulayıcısı içerir. Hesap bilgileri
+ekip içinde ayrı paylaşılır; açık parola depoda bulunmaz. Var olan hesapların
+parolaları açılışta değiştirilmez. Eski operator girişleri kapalıdır; yalnız admin
+aktiftir. Normal açılışta ilk admin oluşturma ekranı gerekmez.
+
+Tek ortak hesap yalnız **yerel üniversite demosuna** özeldir; üretim güvenliği,
+kişiye özel audit veya internete açık kullanım uygunluğu iddia edilmez. Ayarlarda
+parola değişirse yeni DB'lerin başlangıç hash'i otomatik değişmez; ekip paylaşımı
+ayrıca yönetilmelidir. Mevcut DB'deki eski hesaplar başlangıçta otomatik silinmez.
+
+İzole kabul için uygulama açılmadan önce:
+
+```powershell
+$env:CEZAI_DATABASE_URL = 'sqlite:///C:/CezAI-Test/acceptance.db'
+$env:CEZAI_EVIDENCE_ROOT = 'C:/CezAI-Test/evidence'
 ```
 
-### 3. Testleri Çalıştırın
-```bash
-pytest tests/ -v
+Üst dizini önceden oluşturun. Değişkenler yoksa `cezai.db` ve `evidence/`
+kullanılır; Git'e gönderilmez. Veri temizliği öncesi uygulamayı kapatıp yedek alın.
+
+## Kullanım
+
+1. Admin ile girin. Ayarlarda limitleri ve proje ceza kademelerini kontrol edip
+   kaydedin; bunlar güncel yasal tarife iddiası değildir.
+2. Radar ekranında **Gerçek analiz** ve video seçin. Demo ayrı sentetik akıştır.
+3. Dört kalibrasyon noktasını sol üst, sağ üst, sağ alt, sol alt sırasıyla seçin.
+   Gerçek ölçülmüş alan genişliği/uzunluğu olmadan fiziksel hız doğruluğunu kabul
+   etmeyin. Video değişince kalibrasyon geçersiz olur.
+4. EasyOCR varsayılandır. Başlat/durdur QThread üzerinden yürür.
+5. Gri alan dışı; sarı güncel geçerli ölçüm yok; yeşil sınıra uygun; turuncu limit
+   aşımı fakat ceza eşiği altı; kırmızı mevcut Strategy'ye göre cezaya tabi durumdur.
+   Plaka okumak rengi değiştirmez. Alan göster/gizle ve sadece alan içi seçenekleri
+   yalnız görseldir; detector, tracker, OCR ve kayıtları filtrelemez.
+6. Arşivde plaka/tarih filtresi ve büyük kanıt görüntüsü kullanın. Seçilileri sil
+   onay ister; tüm arşiv temizliği ikinci açık onay ister. Analiz/rapor sırasında
+   silme reddedilir. DB commit sonrası paylaşılmayan güvenli kanıtlar temizlenir.
+   Dosya temizleme hatası DB silmesini geri almaz ve açıkça bildirilir.
+7. PDF tek kaydı, Excel filtreli bütün kayıtları aktarır; Excel'e 500 sınırı
+   uygulanmaz. Raporlar eğitim/simülasyon çıktısıdır.
+
+## İsteğe bağlı PaddleOCR
+
+start.bat Paddle ortamını otomatik hazırlar. Manuel kurulumda Paddle olmadan EasyOCR ile uygulama açılır. Ayrı CPU ortamı ve hash doğrulamalı
+yerel Latin model için [worker kurulumu](tools/paddle_cpu/README.md) izlenmelidir;
+ana `.venv` içine Paddle kurmayın. Radar **OCR yolları…** penceresinde Python/model
+dizinini Kaydet ile seçin. Yollar `%LOCALAPPDATA%/CezAI/ocr.json` altında saklanır;
+motor tercihi saklanmaz. `CEZAI_OCR_CONFIG` alternatif JSON; `CEZAI_OCR_PYTHON`,
+`CEZAI_OCR_MODEL`, `CEZAI_OCR_CACHE` yol override değerleridir.
+
+Pilot erken okuma açık, küçük crop ve deneysel ön işleme kapalıdır. İki kareden oy
+alan sonuç **Aday · MANUEL** gösterilir. Analizi durdurduktan sonra kanıtı bağımsız
+okuyup doğrulayın. Belirsiz adayı zorlamayın. Pending pilot kaydı PDF/Excel'e kesin
+plaka gibi aktarılmaz. Otomatik ceza gönderimi yoktur. Eksik model/yol açık hata
+üretir; sessiz motor değiştirilmez.
+
+## Mimari
+
+| Konum | Sorumluluk |
+|---|---|
+| `cezai/core/` | VehicleFactory, araçlar, VideoPipeline, PlateHistory, LatePlateLinker |
+| `cezai/penalty/` | PenaltyPolicy / HighwayPenaltyStrategy |
+| `cezai/vision/` | YOLO, ByteTrack, homografi, hız güncelliği, OCR Strategy/worker |
+| `cezai/events/` | Observer / Qt köprüsü |
+| `cezai/ui/` | Designer .ui, servisler, login, radar, kalibrasyon, arşiv, raporlar |
+| `src/database/` | SQLAlchemy ORM/repository ve bcrypt; SQLite şeması |
+| `src/reports/` | fpdf2 / openpyxl üreticileri |
+| `tests/`, `tools/`, `docs/` | Regresyon, hazırlık araçları, teknik/FIX belgeleri |
+
+Factory araç sınıfını seçer; Strategy ceza politikasını ve OCR motorunu ayırır.
+Observer kayıt ve UI bildirimini taşır. Pipeline kareleri sırayla işler, eski veya
+geçersiz hızı cezaya uygun saymaz. QThread/Signal-Slot UI'ı ayırır; sınırlı preview
+tamponu analiz karelerini atlamaz. Kanıt hedef araç vurgusunu korur. UI ROI ve
+durumları yalnız bounded preview üzerinde çizer.
+
+## Test ve teslim sınırı
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -q
 ```
 
----
+İzole DB ve offscreen Qt testleri gerçek UI kabulünden ayrıdır. Son durum
+`docs/FINAL_RELEASE_REPORT.md` içindedir. Ana ortam CPU smoke testi temiz makine
+kurulumu yerine geçmez. Düşük çözünürlük, eksik model, OCR hatası ve ölçülmemiş
+fiziksel alan sınırlardır; genel plaka/hız doğruluk yüzdesi vaat edilmez.
 
-## 📜 Lisans & Akademik Beyan
-Bu proje **Gazi Üniversitesi Bilgisayar Mühendisliği Bölümü BM201 İleri Programlama** dersi kapsamında akademik amaçlarla geliştirilmiştir.
-Tüm hakları proje ekibine aittir.
+GitHub'a DB/yan dosyalar, video, kanıt, yerel ayar, parola, cache, venv, log ve
+yerel rapor çıktısı göndermeyin. Takip edilen plate_best.pt ve ekip tasarım
+belgeleri korunmalıdır; ignore takip edilen dosyaları kaldırmaz.

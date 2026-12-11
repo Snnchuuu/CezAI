@@ -1,0 +1,15 @@
+# Python 3.12; install the CPU/CUDA PyTorch pair first (README).
+torch==2.11.0
+torchvision==0.26.0
+ultralytics==8.4.231
+easyocr==1.7.2
+numpy==2.5.4
+opencv-python==5.1.0.95
+PyQt6==6.12.1
+SQLAlchemy==2.1.10
+bcrypt==5.1.0
+fpdf2==2.9.0
+openpyxl==3.1.5
+Pillow==13.0.0
+scipy==1.18.1
+lap==0.5.14

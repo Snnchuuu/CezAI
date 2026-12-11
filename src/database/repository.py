@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from src.database.models import SystemSettingsORM, UserORM, VehicleORM, ViolationORM
+from src.database.models import SystemSettingsORM, UserORM, VehicleORM, VideoORM, ViolationORM
 from src.database.security import hash_password, verify_password
 
 
@@ -8,7 +8,7 @@ class UserRepository:
     def __init__(self, session):
         self.session = session
 
-    def create_user(self, username: str, plain_password: str, role: str = "operator"):
+    def create_user(self, username: str, plain_password: str, role: str = "operator", *, commit: bool = True):
         existing = self.session.query(UserORM).filter_by(username=username).first()
         if existing:
             raise ValueError(f"'{username}' kullanıcı adı zaten kayıtlı.")
@@ -17,7 +17,8 @@ class UserRepository:
         user = UserORM(username=username, password_hash=password_hashed, role=role)
 
         self.session.add(user)
-        self.session.commit()
+        # Management services can include this write in one authorized transaction.
+        self.session.commit() if commit else self.session.flush()
         self.session.refresh(user)
         return user
 
@@ -30,6 +31,54 @@ class UserRepository:
             return user
         return None
 
+    # Management CRUD supports service-authorized, caller-owned transactions.
+    def list_users(self):
+        return self.session.query(UserORM).order_by(UserORM.username).all()
+
+    def get_by_id(self, user_id: int):
+        return self.session.get(UserORM, user_id)
+
+    def update_role(self, user_id: int, role: str, *, commit: bool = True):
+        user = self.get_by_id(user_id)
+        if user is None:
+            raise ValueError("Kullanıcı bulunamadı.")
+        if role not in {"admin", "operator"}:
+            raise ValueError("Geçersiz kullanıcı rolü.")
+        user.role = role
+        self.session.commit() if commit else self.session.flush()
+        return user
+
+    def reset_password(self, user_id: int, password: str, *, commit: bool = True):
+        user = self.get_by_id(user_id)
+        if user is None:
+            raise ValueError("Kullanıcı bulunamadı.")
+        user.password_hash = hash_password(password)
+        self.session.commit() if commit else self.session.flush()
+
+    def delete_user(self, user_id: int, *, commit: bool = True):
+        user = self.get_by_id(user_id)
+        if user is None:
+            raise ValueError("Kullanıcı bulunamadı.")
+        self.session.delete(user)
+        self.session.commit() if commit else self.session.flush()
+
+
+class VideoRepository:
+    """One video row per analysis attempt; repeated filenames are intentional."""
+
+    def __init__(self, session):
+        self.session = session
+
+    def create_video(self, filename: str, *, commit: bool = True):
+        video = VideoORM(filename=filename)
+        self.session.add(video)
+        self.session.commit() if commit else self.session.flush()
+        self.session.refresh(video)
+        return video
+
+    def get_by_id(self, video_id: int):
+        return self.session.get(VideoORM, video_id)
+
 
 class SqlAlchemyViolationRepository:
     def __init__(self, session):
@@ -39,13 +88,14 @@ class SqlAlchemyViolationRepository:
         self,
         track_id: int,
         vehicle_type: str,
-        plate_number: str,
+        plate_number: str | None,
         speed: float,
         speed_limit: float,
         fine_amount: float,
         penalty_points: int,
         evidence_image_path: str | None = None,
         video_id: int | None = None,
+        timestamp: datetime | None = None,
     ):
         # 1. Önce araç veritabanında var mı kontrol et, yoksa oluştur
         vehicle = (
@@ -76,7 +126,8 @@ class SqlAlchemyViolationRepository:
             fine_amount=fine_amount,
             penalty_points=penalty_points,
             evidence_image_path=evidence_image_path,
-            timestamp=datetime.now(),
+            # Keep event time when supplied; preserve legacy call behavior.
+            timestamp=timestamp if timestamp is not None else datetime.now(),
         )
 
         self.session.add(violation)
@@ -108,6 +159,21 @@ class SqlAlchemyViolationRepository:
             .all()
         )
 
+    def search_violations(self, plate_number="", start_date=None, end_date=None, *, limit=500):
+        """Combined archive filters, bounded at the database query level."""
+        query = self.session.query(ViolationORM).join(VehicleORM)
+        if plate_number:
+            query = query.filter(VehicleORM.plate_number.ilike(f"%{plate_number}%"))
+        if start_date is not None:
+            query = query.filter(ViolationORM.timestamp >= start_date)
+        if end_date is not None:
+            query = query.filter(ViolationORM.timestamp <= end_date)
+        return query.order_by(ViolationORM.timestamp.desc(), ViolationORM.id.desc()).limit(limit).all()
+
+    def get_by_evidence_path(self, path: str):
+        # Reconcile only files created by the current run, including ambiguous commits.
+        return self.session.query(ViolationORM).filter_by(evidence_image_path=path).first()
+
 
 class SettingsRepository:
     def __init__(self, session):
@@ -117,7 +183,7 @@ class SettingsRepository:
         setting = self.session.query(SystemSettingsORM).filter_by(setting_key=key).first()
         return setting.setting_value if setting else default
 
-    def set_setting(self, key: str, value: str):
+    def set_setting(self, key: str, value: str, *, commit: bool = True):
         setting = self.session.query(SystemSettingsORM).filter_by(setting_key=key).first()
         if setting:
             setting.setting_value = str(value)
@@ -125,6 +191,7 @@ class SettingsRepository:
             setting = SystemSettingsORM(setting_key=key, setting_value=str(value))
             self.session.add(setting)
 
-        self.session.commit()
+        # Optional deferred commit keeps settings and session revocation atomic.
+        self.session.commit() if commit else self.session.flush()
         self.session.refresh(setting)
         return setting

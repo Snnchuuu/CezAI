@@ -65,3 +65,22 @@ htmlcov/
 *.jpeg
 *.png
 .venv
+
+# Release-local data; ignore never removes already tracked files.
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3-*
+evidence/
+backups/
+output/
+cache/
+.env
+.env.*
+!.env.example
+ocr.json
+ocr.local.json
+*.xlsx
+*.xls
+*.csv
+*.pdf

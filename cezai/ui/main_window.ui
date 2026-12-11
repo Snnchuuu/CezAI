@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>1400</width><height>920</height></rect></property>
+  <property name="minimumSize"><size><width>1100</width><height>760</height></size></property>
+  <property name="windowTitle"><string>CezAI | Radar Kontrol Merkezi</string></property>
+  <widget class="QWidget" name="centralwidget">
+   <layout class="QHBoxLayout" name="shellLayout">
+    <property name="spacing"><number>0</number></property>
+    <property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property>
+    <item><widget class="QFrame" name="sidebar">
+     <property name="minimumSize"><size><width>208</width><height>0</height></size></property><property name="maximumSize"><size><width>208</width><height>16777215</height></size></property>
+     <layout class="QVBoxLayout" name="sidebarLayout">
+      <property name="leftMargin"><number>18</number></property><property name="topMargin"><number>27</number></property><property name="rightMargin"><number>18</number></property>
+      <item><widget class="QLabel" name="brand"><property name="text"><string>CezAI</string></property></widget></item>
+      <item><widget class="QLabel" name="brandCaption"><property name="text"><string>RADAR KONTROL MERKEZİ</string></property></widget></item>
+      <item><spacer name="brandSpace"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>30</height></size></property><property name="sizeType"><enum>QSizePolicy::Fixed</enum></property></spacer></item>
+      <item><widget class="QPushButton" name="radarNav"><property name="text"><string>Radar paneli</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><widget class="QPushButton" name="calibrationNav"><property name="text"><string>Kalibrasyon</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><widget class="QPushButton" name="archiveNav"><property name="text"><string>İhlal arşivi</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><widget class="QPushButton" name="reportsNav"><property name="text"><string>Raporlar</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><widget class="QPushButton" name="adminNav"><property name="text"><string>Yönetim</string></property><property name="checkable"><bool>true</bool></property></widget></item>
+      <item><spacer name="sidebarStretch"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property></spacer></item>
+      <item><widget class="QPushButton" name="logoutButton"><property name="text"><string>Çıkış yap</string></property></widget></item>
+      <item><widget class="QLabel" name="sidebarNote"><property name="text"><string>Eğitim amaçlı simülasyon
+Sertifikalı radar sistemi değildir.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+     </layout>
+    </widget></item>
+    <item><widget class="QWidget" name="workspace">
+     <layout class="QVBoxLayout" name="workspaceLayout">
+      <property name="spacing"><number>12</number></property><property name="leftMargin"><number>24</number></property><property name="topMargin"><number>23</number></property><property name="rightMargin"><number>24</number></property><property name="bottomMargin"><number>14</number></property>
+      <item><layout class="QHBoxLayout" name="headerLayout">
+       <item><layout class="QVBoxLayout" name="titleLayout"><property name="spacing"><number>4</number></property><item><widget class="QLabel" name="pageTitle"><property name="text"><string>Radar kontrol paneli</string></property></widget></item><item><widget class="QLabel" name="subtitle"><property name="text"><string>Araç gözlemleri ve hız ihlali bildirimleri</string></property></widget></item></layout></item>
+       <item><spacer name="headerSpace"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item>
+       <item><widget class="QLabel" name="sessionInfo"><property name="text"><string>YEREL OTURUM
+Kimlik doğrulama bekliyor</string></property><property name="alignment"><set>Qt::AlignRight|Qt::AlignVCenter</set></property></widget></item>
+      </layout></item>
+      <item><widget class="QStackedWidget" name="pages"/></item>
+      <item><widget class="QLabel" name="footerStatus"><property name="text"><string>● Hazır · Kontrollü demo modu</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+     </layout>
+    </widget></item>
+   </layout>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
