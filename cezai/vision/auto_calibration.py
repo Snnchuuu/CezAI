@@ -1,4 +1,4 @@
-"""Bounded, geometry-only road proposals. No physical scale or speed inference."""
+"""Bounded road proposals with optional post-processing of sampled frames."""
 from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
@@ -29,6 +29,7 @@ class CalibrationSuggestion:
     rejected: tuple = ()
     trace_count: int = 0
     edge_count: int = 0
+    scale_estimate: object | None = None
 
 
 # Work at a common image diagonal. All distances below are in these units.
@@ -463,7 +464,7 @@ def _new_tracker(weights):
 
 
 def suggest_calibration(path, weights, *, should_stop, progress=lambda done, total: None,
-                        reader_factory=VideoReader, tracker_factory=_new_tracker):
+                        reader_factory=VideoReader, tracker_factory=_new_tracker, scale_callback=None):
     """Read short consecutive windows. Never carry ByteTrack state over a seek."""
     if should_stop():
         return None
@@ -482,6 +483,7 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
         starts = np.linspace(0, max(0, count - length), windows, dtype=int)
         budget = min(count or length, length * windows)
         traces, windows_seen = [], []
+        backgrounds = []
         frames = 0
         first = None
         proposal = CalibrationSuggestion(reason="Video okunamadı.")
@@ -504,6 +506,8 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
                 if sample:
                     small = cv2.resize(frame, tuple(scaled), interpolation=cv2.INTER_AREA)
                     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                    if scale_callback:
+                        backgrounds.append(gray)
                     mask = np.full_like(gray, 255)
                 for obj in vehicles:
                     x1, y1, x2, y2 = np.array(obj.bbox) * np.tile(scale, 2)
@@ -539,4 +543,6 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
             proposal = _propose(_distinct(traces), segments, scaled, scale, frames, fps, evidence=evidence)
             if proposal.confidence in ("Orta", "Yüksek") and proposal.tracks >= 3:
                 break
+        if scale_callback and proposal.points and not should_stop():
+            proposal = scale_callback(proposal, size, backgrounds)
         return None if should_stop() else proposal

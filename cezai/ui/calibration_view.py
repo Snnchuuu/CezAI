@@ -12,7 +12,7 @@ from cezai.core.exceptions import CalibrationError
 from cezai.core.observers import ViolationSubject
 from cezai.core.pipeline import FrameResult
 from cezai.ui.calibration import image_rect, viewport_to_pixel
-from cezai.ui.physical_scale import PhysicalReference, ReferenceCalibration, ScaleSolution, solve_scale, video_stamp
+from cezai.ui.physical_scale import PhysicalReference, ReferenceCalibration, ScaleSolution, solve_scale, video_stamp, estimate_scale
 from cezai.ui.radar_view import bgr_to_qimage
 from cezai.vision.auto_calibration import suggest_calibration
 from cezai.vision.video_reader import VideoReader
@@ -146,6 +146,7 @@ class CalibrationView(QWidget):
         self._refresh()
 
     def _build_references(self):
+        self.automatic = None
         self.solution = None
         self.confidence = "Manuel"
         self.referenceBar = QWidget()
@@ -171,9 +172,11 @@ class CalibrationView(QWidget):
         self.scaleLabel.setWordWrap(True)
 
     def _source_changed(self):
+        self.automatic = None
         if not self.manualSource.currentIndex() and not self.solution:
             self._fill_dimensions(None)
         self._invalidate()
+        self.set_status("Ölçü kaynağı değişti. Genişlik ve uzunluğu kontrol edin.")
         self._refresh()
 
     def _pick(self, enabled):
@@ -250,6 +253,7 @@ class CalibrationView(QWidget):
             result = ScaleSolution(None, None, "Çelişkili")
         self._invalidate()
         self.canvas.references = refs
+        self.automatic = None
         self.solution = result
         self.referenceList.clear()
         for i, r in enumerate(refs):
@@ -286,6 +290,7 @@ class CalibrationView(QWidget):
         self.pickButton.setChecked(False)
         self.canvas.references = ()
         self.referenceList.clear()
+        self.automatic = None
         self.solution = None
         self._fill_dimensions(None)
 
@@ -313,7 +318,17 @@ class CalibrationView(QWidget):
         self.canvas.points = result.points
         self.pointIndex.setCurrentIndex(0)
         self.geometryLabel.setText(f"Geometri güveni: {result.confidence} · {result.reason}")
-        self.set_status("Geometri önerildi. Gerçek ölçüleri girin veya mesafe ekleyin.")
+        estimate = result.scale_estimate
+        if estimate:
+            self.manualSource.setCurrentIndex(1)
+            self.automatic = estimate
+            self._fill_dimensions(estimate)
+            ranges = " · ".join(f"{axis} {lo:.2f}–{hi:.2f} m" for axis, bounds in
+                                (("G", estimate.width_range), ("U", estimate.length_range))
+                                if bounds for lo, hi in [bounds])
+            self.set_status(f"{estimate.status} · {estimate.details} · {ranges} · Belirsizlik yüksek")
+        else:
+            self.set_status("Geometri önerildi. Gerçek ölçüleri girin veya mesafe ekleyin.")
         self._refresh()
 
     def _sync_coordinates(self):
@@ -409,6 +424,8 @@ class CalibrationView(QWidget):
         solved = self.solution is not None
         status = self.solution.status if solved else (
             ("Tahmini" if self.manualSource.currentIndex() else "Gerçek ölçü girişi") if entered else "Belirlenemedi")
+        if self.automatic:
+            status = self.automatic.status
         self.scaleLabel.setText("Fiziksel ölçek: " + (self.data.status if self.data else status))
         self.referenceBar.setEnabled(editable and count == 4)
         for button in (self.changeButton, self.removeButton):
@@ -480,6 +497,7 @@ class CalibrationView(QWidget):
                 widget.setValue(previous)
                 widget.blockSignals(False)
             return
+        self.automatic = None
         self._width_value, self._length_value = self.widthInput.value(), self.lengthInput.value()
         self._invalidate()
         self.set_status("Ölçüler değişti; yeniden “Kalibrasyonu uygula” seçilmelidir.")
@@ -498,7 +516,7 @@ class CalibrationView(QWidget):
                 self.video_path, self.canvas.image.width(), self.canvas.image.height(), self.canvas.points,
                 result.width_m if result else self.widthInput.value(),
                 result.length_m if result else self.lengthInput.value(), self.canvas.references,
-                self.confidence, not result and bool(self.manualSource.currentIndex()))
+                self.confidence, not result and bool(self.manualSource.currentIndex()), self.automatic)
         except (CalibrationError, ValueError, TypeError) as error:
             self._invalidate()
             self.set_status(f"Kalibrasyon geçersiz: {error}", True)
@@ -530,7 +548,8 @@ class FirstFramePipeline:
     def run(self, *, should_stop):
         if self.weights is not None:
             self.result = suggest_calibration(self.path, self.weights, should_stop=should_stop,
-                                              progress=self._progress, reader_factory=self.reader_factory)
+                                              progress=self._progress, reader_factory=self.reader_factory,
+                                              scale_callback=estimate_scale)
             return
         reader = None
         primary = None

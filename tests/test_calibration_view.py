@@ -305,7 +305,7 @@ def test_suggestion_session(mode, monkeypatch, tmp_path):
     threads = []
     proposal = ((20, 10), (170, 10), (180, 90), (10, 90))
 
-    def suggest(path, weights, *, should_stop, progress, reader_factory):
+    def suggest(path, weights, *, should_stop, progress, reader_factory, scale_callback):
         threads.append(get_ident())
         progress(5, 30)
         started.set()
@@ -359,7 +359,7 @@ def test_selected_forward_slash_video_button_to_worker(monkeypatch, tmp_path):
     path.touch()
     proposal = ((20, 10), (170, 10), (180, 90), (10, 90))
     started, resume = Event(), Event()
-    def suggest(path, weights, *, should_stop, progress, reader_factory):
+    def suggest(path, weights, *, should_stop, progress, reader_factory, scale_callback):
         progress(3, 10)
         started.set()
         assert resume.wait(4)

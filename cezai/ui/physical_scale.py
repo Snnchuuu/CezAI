@@ -39,6 +39,11 @@ class ScaleSolution:
     status: str
     residuals: tuple = ()
     condition: float = math.inf
+    width_range: tuple = ()
+    length_range: tuple = ()
+    details: str = ""
+    marks: tuple = ()
+    lanes: int | None = None
 
 
 def _check_patch(view):
@@ -118,6 +123,7 @@ class ReferenceCalibration(CalibrationData):
     references: tuple[PhysicalReference, ...] = ()
     geometry_confidence: str = "Manuel"
     manual_estimate: bool = False
+    automatic: ScaleSolution | None = None
     reference_id: str = field(init=False, default_factory=lambda: uuid4().hex)
     stamp: tuple | None = field(init=False)
     solution: ScaleSolution = field(init=False)
@@ -132,7 +138,12 @@ class ReferenceCalibration(CalibrationData):
         refs = tuple(self.references)
         object.__setattr__(self, "references", refs)
         object.__setattr__(self, "stamp", video_stamp(self.video_path))
-        if refs:
+        if self.automatic is not None:
+            result = self.automatic
+            if (refs or result.status != "Tahmini" or
+                    (result.width_m, result.length_m) != (self.target_width_m, self.target_length_m)):
+                raise ValueError("Otomatik tahminle uyumsuz ölçüler.")
+        elif refs:
             result = solve_scale(self.source_points, refs)
             if result.status not in ("Tahmini", "Doğrulanmış") or not np.allclose(
                     [result.width_m, result.length_m], [self.target_width_m, self.target_length_m],
@@ -152,6 +163,8 @@ class ReferenceCalibration(CalibrationData):
 
     @property
     def sources(self):
+        if self.automatic:
+            return ((self.automatic.details,),)*2
         if not self.references:
             source = "Manuel tahmin" if self.manual_estimate else "Manuel gerçek ölçü"
             return (source,), (source,)
@@ -181,3 +194,135 @@ class MeasurementArea:
     @property
     def length_m(self):
         return self.y_max - self.y_min
+
+
+def _metric_ratio(view, size, vps):
+    """Length/width from orthogonal directions, with principal point perturbation."""
+    if len(vps) != 2:
+        return None
+    v = np.asarray(vps, float)
+    if not np.isfinite(v).all() or np.any(abs(v[:, 2]) < 1e-8):
+        return None
+    xy = v[:, :2] / v[:, 2:]
+    diagonal = np.linalg.norm(size)
+    if np.max(np.linalg.norm(xy, axis=1)) > 10*diagonal:
+        return None
+    basis = np.linalg.inv(view.matrix)[:, :2]
+    ratios = []
+    for shift in ((0, 0), (.03, .03), (-.03, .03), (.03, -.03), (-.03, -.03)):
+        c = np.asarray(size)*(.5 + np.array(shift))
+        a, b = xy-c
+        f2 = -a @ b
+        if not (.2*diagonal)**2 < f2 < (4*diagonal)**2:
+            return None
+        axes = basis.copy()
+        axes[:2] -= c[:, None]*axes[2]
+        axes[2] *= math.sqrt(f2)
+        w, l = np.linalg.norm(axes, axis=0)
+        if abs(axes[:, 0] @ axes[:, 1]) > .08*w*l:
+            return None
+        ratios.append(l/w)
+    return ratios if max(ratios) < 1.2*min(ratios) else None
+
+
+def _paint(gray):
+    """Rectified grid: 200 columns per width, 160 rows per length."""
+    import cv2
+    # Local bright ridges with darker pavement on both sides.
+    f = gray.astype(float)
+    ridge = (f > np.maximum(np.roll(f, 10, 1), np.roll(f, -10, 1))+18) & (f > 85)
+    ridge[:, :12] = ridge[:, -12:] = False
+    hit = cv2.dilate(ridge.astype('uint8'), np.ones((1, 9), 'uint8'))
+    strength = hit[80:].mean(axis=0)
+    marks, periods = [], []
+    for x in np.argsort(-strength):
+        if strength[x] < .14:
+            break
+        if not 80 <= x <= 320:
+            continue
+        if any(abs(x-m) < 24 for m in marks):
+            continue
+        signal = hit[:, x].astype(int)
+        changes = np.diff(np.r_[0, signal, 0])
+        starts, ends = np.where(changes == 1)[0], np.where(changes == -1)[0]
+        keep = ends-starts >= 4
+        starts, ends = starts[keep], ends[keep]
+        if len(starts) >= 4:
+            gaps = np.diff(starts)
+            period = np.median(gaps)
+            duty = np.median(ends[:-1]-starts[:-1])/period
+            if (period >= 12 and .15 <= duty <= .42 and
+                    np.mean(abs(gaps-period) <= .15*period) >= .75):
+                periods.append(float(period))
+                marks.append(int(x))
+                continue
+        if strength[x] >= .55:
+            marks.append(int(x))
+    return sorted(marks), periods
+
+
+def estimate_scale(proposal, size, frames):
+    """Scenario ranges, not statistical confidence intervals. No speed input."""
+    import cv2
+    from dataclasses import replace
+    try:
+        return _estimate_from_frames(proposal, size, frames)
+    except (ValueError, ArithmeticError, np.linalg.LinAlgError, cv2.error):
+        return replace(proposal, scale_estimate=ScaleSolution(
+            None, None, "Belirlenemedi", details="Ölçek hesabı kararsız. Manuel ölçü girin."))
+
+
+def _estimate_from_frames(proposal, size, frames):
+    import cv2
+    from dataclasses import replace
+    view = ViewTransformer(proposal.points, 1., 1.)
+    if not frames or not proposal.tracks:
+        return replace(proposal, scale_estimate=ScaleSolution(None, None, "Belirlenemedi", details="İz veya kare yok"))
+    h, w = frames[0].shape
+    warp = np.array([[200, 0, 100], [0, 160, 160], [0, 0, 1]]) @ view.matrix @ np.diag([*(size/np.array([w,h])), 1])
+    background = np.median([cv2.warpPerspective(frame, warp, (400, 320)) for frame in frames], axis=0)
+    marks, periods = _paint(background)
+    ratios = _metric_ratio(view, size, proposal.vanishing_points)
+    notes = []
+    width = length = ()
+    lanes = None
+    conflict = False
+    # FHWA Road Diet Informational Guide, 10–12 ft urban lane scenario.
+    if len(marks) >= 2:
+        pitch = np.median(np.diff(marks))
+        n = round(200/pitch)
+        if (1 <= n <= 5 and max(abs(np.diff(marks)/pitch-1)) <= .15
+                and abs(200/pitch-n) < .28 and min(abs(np.array(marks)-100)) < 20):
+            lanes = n
+            width = (float(3.048*200/(pitch+5)), float(3.6576*200/(pitch-5)))
+            notes.append(f"{n} şerit varsayımı · 3,05–3,66 m/şerit")
+    # Alternative marking cycles, not independent votes from repeated stripes.
+    if periods:
+        p = np.median(periods)
+        conflict = np.ptp(periods) > .15*p
+        length = (float(6*160/(p+2)), float(12.192*160/(p-2)))
+        notes.append("Kesikli çizgi · 6–12,19 m çevrim varsayımı")
+    if ratios and (width or length):
+        notes.append("Dik yönler, merkezî kamera, kare piksel")
+        if width:
+            metric = (width[0]*min(ratios), width[1]*max(ratios))
+            if length:
+                metric = (max(metric[0], length[0]), min(metric[1], length[1]))
+                conflict |= metric[0] > metric[1]
+            length = metric
+        else:
+            width = (length[0]/max(ratios), length[1]/min(ratios))
+    else:
+        notes.append("Metrik perspektif desteği yetersiz")
+    if not width:
+        notes.append("Şerit aralığı doğrulanamadı")
+    if not length:
+        notes.append("Boyuna ölçek eksik")
+    if conflict:
+        width = length = ()
+        notes.append("Kaynaklar uyuşmuyor")
+    status = "Çelişkili" if conflict else "Tahmini" if width and length else "Belirlenemedi"
+    result = ScaleSolution(*[round(sum(r)/2, 4) if r else None for r in (width, length)],
+                           status, width_range=width, length_range=length,
+                           details=" · ".join(notes), marks=tuple(marks), lanes=lanes)
+    return replace(proposal, scale_estimate=result)
