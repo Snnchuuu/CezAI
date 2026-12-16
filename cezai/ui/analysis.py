@@ -14,6 +14,7 @@ from cezai.core.observers import DatabaseLoggingObserver, ViolationSubject
 from cezai.core.pipeline import VideoPipeline
 from cezai.ui.admin_service import AdminService
 from cezai.ui.calibration import CalibrationData
+from cezai.ui.physical_scale import ReferenceCalibration, video_stamp
 from cezai.vision.detector import VehicleDetector
 from cezai.vision.plate_reader import PlateReader
 from cezai.vision.tracker import VehicleTracker
@@ -138,7 +139,8 @@ class AnalysisRun:
                 except BaseException as error:
                     cleanup_error = error
             try:
-                self.evidence.reconcile(self.auth.create_session)
+                if self.evidence is not None:
+                    self.evidence.reconcile(self.auth.create_session)
             except BaseException as error:
                 if cleanup_error is not None:
                     cleanup_error.add_note(f"Kanıt uzlaştırma da başarısız: {error!r}")
@@ -176,9 +178,20 @@ class RealAnalysisService:
             raise ValueError("Geçerli video dosyası seçilmedi.")
         if not isinstance(calibration, CalibrationData) or calibration.video_path != str(path):
             raise ValueError("Kalibrasyon seçilen video ile eşleşmiyor.")
+        # Legacy CalibrationData contains explicit manual measurements only.
+        preview = False
+        if isinstance(calibration, ReferenceCalibration):
+            if calibration.stamp != video_stamp(path) or calibration.status not in ("Tahmini", "Doğrulanmış"):
+                raise ValueError("Video veya fiziksel ölçek geçersiz. Yeniden kalibre edin.")
+            preview = calibration.status == "Tahmini"
+        elif type(calibration) is not CalibrationData:
+            raise ValueError("Bilinmeyen kalibrasyon kaynağı.")
         transformer = calibration.to_transformer()
         configuration = AdminService(self.auth).load_configuration(identity, require_saved=True)
-        self.resources.check()
+        if not preview:
+            self.resources.check()
+        elif not self.tracker_factory and not self.resources.vehicle_weights.is_file():
+            raise ValueError("Yerel araç modeli bulunamadı.")
         # Verify current metadata before persisting a new analysis attempt.
         reader = self.reader_factory(str(path))
         try:
@@ -196,6 +209,14 @@ class RealAnalysisService:
         # Fresh model/tracker and OCR per run. Absolute existing paths prevent downloads.
         tracker = self.tracker_factory() if self.tracker_factory else VehicleTracker(
             detector=VehicleDetector(str(self.resources.vehicle_weights)))
+        options = configuration.pipeline_options()
+        if self.measurement_factory is not None:
+            options["measurement_factory"] = self.measurement_factory
+        if preview:
+            pipeline = VideoPipeline(
+                str(path), video_id=None, preview_only=True, view_transformer=transformer,
+                reader_factory=self.reader_factory, tracker_factory=lambda: tracker, **options)
+            return AnalysisRun(pipeline, self.auth, identity, None)
         if self.plate_reader_factory:
             plates = self.plate_reader_factory()
         else:
@@ -211,9 +232,6 @@ class RealAnalysisService:
         subject.attach(DatabaseLoggingObserver(self.auth.create_session,
                        lambda session: self._authorize_write(session, identity)))
         evidence = EvidenceStore(self.evidence_root)
-        options = configuration.pipeline_options()
-        if self.measurement_factory is not None:
-            options["measurement_factory"] = self.measurement_factory
         pipeline = VideoPipeline(
             str(path), video_id=video_id, view_transformer=transformer,
             subject=subject, evidence_writer=evidence, reader_factory=self.reader_factory,

@@ -351,3 +351,40 @@ def test_suggestion_session(mode, monkeypatch, tmp_path):
         resume.set()
         wait_for(lambda: not window.preview_session.is_running)
         window.close()
+
+
+def test_selected_forward_slash_video_button_to_worker(monkeypatch, tmp_path):
+    from cezai.vision.auto_calibration import CalibrationSuggestion
+    path = tmp_path / "vehicles.mp4"
+    path.touch()
+    proposal = ((20, 10), (170, 10), (180, 90), (10, 90))
+    started, resume = Event(), Event()
+    def suggest(path, weights, *, should_stop, progress, reader_factory):
+        progress(3, 10)
+        started.set()
+        assert resume.wait(4)
+        return CalibrationSuggestion(proposal, "Orta", "Test geometrisi")
+    monkeypatch.setattr("cezai.ui.calibration_view.suggest_calibration", suggest)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (path.as_posix(), ""))
+    window = MainWindow(identity=UserIdentity(1, "admin", "admin"))
+    try:
+        window.select_video()
+        view = window.calibration_view
+        view.set_frame(str(path), np.zeros((100, 200, 3), np.uint8))
+        view.suggestButton.click()
+        wait_for(started.is_set)
+        assert not view.suggestProgress.isHidden()
+        wait_for(lambda: view.suggestProgress.value() == 3)
+        resume.set()
+        wait_for(lambda: not window.preview_session.is_running)
+        assert view.canvas.points == proposal
+        assert view.widthInput.value() == view.lengthInput.value() == 0
+        assert view.pickButton.isEnabled()
+        view.pointIndex.setCurrentIndex(0)
+        assert view.pointX.value() == 20
+        view.clearButton.click()
+        assert view.pointX.value() == view.pointY.value() == 0
+    finally:
+        resume.set()
+        window.preview_session.shutdown()
+        window.close()

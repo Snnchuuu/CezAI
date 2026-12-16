@@ -196,6 +196,8 @@ class RadarView(QWidget):
             if not fresh and measurement.display_speed is not None:
                 speed += " (son)"
             color, status = vehicle_status(observation)
+            if getattr(self, "estimated", False) and observation.measurement.penalty_eligible:
+                status = "Tahmini hız"
             self._row(self.vehicleTable, row, (
                 observation.track_id, names.get(observation.vehicle_type, observation.vehicle_type),
                 observation.license_plate or "Okunamadı", speed,
@@ -222,6 +224,8 @@ class RadarView(QWidget):
                 continue
             x1, y1, x2, y2 = o.normalized_bbox
             color, status = vehicle_status(o)
+            if getattr(self, "estimated", False) and o.measurement.penalty_eligible:
+                status = "Tahmini hız"
             painter.setPen(QPen(QColor(color), 2))
             painter.drawRect(QRectF(x1 * width, y1 * height, (x2-x1) * width, (y2-y1) * height))
             painter.drawText(QPointF(x1 * width, max(14, y1 * height - 4)), f'#{o.track_id} · {status}')

@@ -147,7 +147,7 @@ class VideoPipeline:
         self,
         video_path: str,
         *,
-        video_id: int,
+        video_id: int | None,
         view_transformer: ViewTransformer,
         speed_limits: Mapping[str, float],
         subject: IViolationSubject | None = None,
@@ -160,11 +160,16 @@ class VideoPipeline:
         clock: Callable[[], datetime] = datetime.now,
         annotate_frames: bool = False,
         require_confirmed_plate: bool = False,
+        preview_only: bool = False,
         plate_history_grace_frames: int | None = None,
     ) -> None:
-        if isinstance(video_id, bool) or not isinstance(video_id, int):
+        self.preview_only = preview_only
+        if preview_only:
+            if video_id is not None or subject is not None or evidence_writer is not None:
+                raise ValueError("Preview must not have recording targets.")
+        elif isinstance(video_id, bool) or not isinstance(video_id, int):
             raise TypeError("video_id must be an integer.")
-        if video_id <= 0:
+        elif video_id <= 0:
             raise ValueError("video_id must be positive.")
         # Validate configuration before opening videos or loading models.
         self.speed_limits = dict(speed_limits)
@@ -208,7 +213,7 @@ class VideoPipeline:
             if not math.isfinite(reader.fps) or reader.fps <= 0:
                 raise ValueError("Video FPS must be finite and positive.")
             tracker = self.tracker_factory()
-            plates = self.plate_reader_factory()
+            plates = None if self.preview_only else self.plate_reader_factory()
             # FIX-PLATE-02: plate continuity is independent of speed freshness.
             if isinstance(plates, PlateReader):
                 plates.reset()
@@ -243,10 +248,11 @@ class VideoPipeline:
                     vehicles.pop(lost_id, None)
                     last_display.pop(lost_id, None)
                 for expired_id in history.expire(frame_idx, current_ids):
-                    plates.clear_track(expired_id)
+                    if plates is not None:
+                        plates.clear_track(expired_id)
                 observations, events = [], []
                 for track in tracks:
-                    if history.observe(track.track_id, track.bbox, frame_idx):
+                    if plates is not None and history.observe(track.track_id, track.bbox, frame_idx):
                         plates.clear_track(track.track_id)
                     limit = self.speed_limits[track.class_name]
                     vehicle = vehicles.get(track.track_id)
@@ -257,9 +263,10 @@ class VideoPipeline:
                         vehicle = VehicleFactory.create_vehicle(track.class_name, track.track_id, limit)
                         vehicles[track.track_id] = vehicle
                     vehicle.speed_limit = limit
-                    vehicle.license_plate = plates.update(track.track_id, frame, track.bbox, frame_idx)
+                    vehicle.license_plate = (None if self.preview_only else
+                                             plates.update(track.track_id, frame, track.bbox, frame_idx))
                     # Persistence may opt into confirmed OCR only; legacy behavior stays.
-                    if self.require_confirmed_plate and not plates.is_confirmed(track.track_id):
+                    if not self.preview_only and self.require_confirmed_plate and not plates.is_confirmed(track.track_id):
                         vehicle.license_plate = None
                     point = self.view.transform_point(track.bottom_center)
                     inside = all(math.isfinite(v) for v in point) and self.view.is_inside_target_area(point)
@@ -284,12 +291,12 @@ class VideoPipeline:
                         vehicle.license_plate,
                         vehicle.get_speed_limit(), measurement,
                         inside,
-                        measurement.penalty_eligible and self.strategy.calculate_details(
+                        not self.preview_only and measurement.penalty_eligible and self.strategy.calculate_details(
                             vehicle.speed, vehicle.get_speed_limit()).is_penalizable,
                         tuple(float(v) / frame.shape[1 if n % 2 == 0 else 0]
                               for n, v in enumerate(track.bbox)),
                     ))
-                    if not measurement.penalty_eligible or track.track_id in notified:
+                    if self.preview_only or not measurement.penalty_eligible or track.track_id in notified:
                         continue
                     result = self.strategy.calculate_details(vehicle.speed, vehicle.get_speed_limit())
                     if not result.is_penalizable:

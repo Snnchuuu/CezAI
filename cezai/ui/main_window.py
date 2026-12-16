@@ -38,6 +38,7 @@ class MainWindow(QMainWindow):
         uic.loadUi(str(Path(__file__).with_name("main_window.ui")), self)
         self.radar = RadarView(self)
         self.pages.addWidget(self.radar)
+        self._estimated = False
         self.calibration_data = None
         self.calibration_view = CalibrationView(self._can_calibrate, self)
         self.pages.addWidget(self.calibration_view)
@@ -235,12 +236,28 @@ class MainWindow(QMainWindow):
     @pyqtSlot(object)
     def _calibration_changed(self, data) -> None:
         self.calibration_data = data
+        self._estimated = getattr(data, "status", None) == "Tahmini"
+        if hasattr(self, "radar"):
+            self.radar.reset()
+            self.radar.estimated = self._estimated
+            self.radar.modeBanner.setText(
+                "TAHMİNİ HIZ ÖNİZLEMESİ · İhlal, ceza ve kanıt kaydı oluşturulmaz."
+                if self._estimated else "GERÇEK ANALİZ · Fiziksel ölçüleri ve kalibrasyonu kontrol edin.")
+            self.radar.startButton.setText("Tahmini önizleme" if self._estimated else "Analizi başlat")
         self._refresh_controls()
 
     def _start_suggestion(self):
         view = self.calibration_view
-        if not self._can_calibrate() or not view.has_frame or view.video_path != self._video_path:
+        if not self._can_calibrate():
+            view.set_status("Geometri önerisi için yetkili ve boşta bir oturum gerekiyor.", True)
             return
+        if not view.has_frame:
+            view.set_status("İlk video karesi henüz hazır değil.", True)
+            return
+        if self._video_path is None or view.video_path != str(Path(self._video_path).resolve()):
+            view.set_status("Kalibrasyon seçili video ile eşleşmiyor. Videoyu yeniden seçin.", True)
+            return
+        self._video_path = view.video_path
         job = FirstFramePipeline(self._video_path, weights=ModelResources().vehicle_weights)
         self._suggestion_job = job
         try:
@@ -375,6 +392,7 @@ class MainWindow(QMainWindow):
         if not Path(path).is_file():
             self._on_error(WorkerError("Seçilen video dosyası bulunamadı.", "FileNotFoundError", path))
             return
+        path = str(Path(path).resolve())
         self._video_path = path
         self.calibration_view.set_video(path)
         name = Path(path).name
@@ -395,7 +413,12 @@ class MainWindow(QMainWindow):
         self.radar.reset()
         self.last_error = None
         self._set_state("starting", "● Başlatılıyor · İşleme oturumu hazırlanıyor…")
-        if self._analysis_factory is None:
+        if self._estimated:
+            self.radar.set_alarm(False, "Tahmini hız · İhlal değerlendirmesi ve kayıt kapalı")
+            if self.analysis_service is None:
+                self._set_state("error", "Önizleme servisi bağlı değil.")
+                return
+        if self._analysis_factory is None or self._estimated:
             service, identity = self.analysis_service, self._identity
             path, calibration = self._video_path, self.calibration_data
             factory = lambda: service.prepare(identity, path, calibration)
@@ -419,7 +442,8 @@ class MainWindow(QMainWindow):
     @pyqtSlot()
     def _on_started(self) -> None:
         if self._state != "stopping":
-            self._set_state("running", "● İşlem devam ediyor · Gerçek analiz")
+            self._set_state("running", "● Tahmini önizleme · Kayıt kapalı" if self._estimated else
+                            "● İşlem devam ediyor · Gerçek analiz")
 
     @pyqtSlot(object)
     def _on_frame(self, result) -> None:

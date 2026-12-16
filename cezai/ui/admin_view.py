@@ -45,7 +45,7 @@ class AdminView(QWidget):
         self.usernameLabel.hide()
         self.roleLabel.hide()
         self.usersNote.setText('Ortak yerel demo hesabı · Parola değişikliği tüm açık oturumları kapatır. '
-                               'Hesap bilgileri ekip içinde ayrı paylaşılır.')
+                               'Varsayılan demo bilgileri README dosyasında yer alır.')
         # Designer form labels are hidden together with their fields.
         for widget in (self.usernameInput, self.roleInput):
             layout = widget.parentWidget().layout()

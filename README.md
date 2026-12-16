@@ -30,7 +30,7 @@ Kurulum kontrollerini tekrarlamak için:
     .\start.bat --repair
 
 Onarım modu kurulum kontrollerini tekrarlar ve veritabanını silmez.
-Ortak admin bilgileri ekip içinde ayrıca paylaşılır.
+Yerel demo için aşağıdaki ortak admin bilgilerini kullanın.
 Bu sürümün temiz makine kurulumu ve çevrimdışı analizi henüz doğrulanmadı.
 
 ## Alternatif manuel kurulum (Windows x64, Python 3.12)
@@ -81,16 +81,9 @@ kurulum seçeneklerini listeler. `requirements.txt` doğrudan bağımlılıklar�
 .\.venv\Scripts\python.exe -m cezai.ui
 ```
 
-Standart giriş noktası yeni ve boş SQLite DB'de tek ortak admin'i otomatik,
-idempotent oluşturur. Kaynak yalnız bcrypt doğrulayıcısı içerir. Hesap bilgileri
-ekip içinde ayrı paylaşılır; açık parola depoda bulunmaz. Var olan hesapların
-parolaları açılışta değiştirilmez. Eski operator girişleri kapalıdır; yalnız admin
-aktiftir. Normal açılışta ilk admin oluşturma ekranı gerekmez.
-
-Tek ortak hesap yalnız **yerel üniversite projesine** özeldir; üretim güvenliği,
-kişiye özel audit veya internete açık kullanım uygunluğu iddia edilmez. Ayarlarda
-parola değişirse yeni DB'lerin başlangıç hash'i otomatik değişmez; ekip paylaşımı
-ayrıca yönetilmelidir. Mevcut DB'deki eski hesaplar başlangıçta otomatik silinmez.
+Yerel demo kullanıcı adı **admin**, şifre **cezai**. Bu herkese açık hesap üretim ortamına uygun değildir.
+Standart başlangıç yalnızca boş kullanıcı tablosuna bir admin ekler. Parola bcrypt ile doğrulanır.
+Var olan hesaplar ve değiştirilmiş parolalar korunur. Yeni kurulumlar varsayılan parolayla başlar.
 
 İzole deneme için proje kökünde yeni bir PowerShell penceresi açın.
 Aşağıdaki komutlar her çalıştırmada farklı bir veri dizini seçer.
@@ -112,8 +105,13 @@ Bu ayarlar ilgili PowerShell penceresinde geçerlidir. Normal açılışta
    kaydedin; bunlar güncel yasal tarife iddiası değildir.
 2. Radar ekranında **Video seç** düğmesiyle dosyayı açın.
 3. Dört kalibrasyon noktasını sol üst, sağ üst, sağ alt, sol alt sırasıyla seçin.
-   Gerçek ölçülmüş alan genişliği/uzunluğu olmadan fiziksel hız doğruluğunu kabul
-   etmeyin. Video değişince kalibrasyon geçersiz olur.
+   Gerçekte dikdörtgen olan düz bir yol bölgesi kullanın. **AI Öner** yalnızca geometri önerir.
+   Genişlik ve uzunluğu kaynağıyla girin veya **Mesafe ekle** ile dörtgen içinde
+   aynı düzlemde iki nokta seçin. Farklı yönlerde yeterli mesafe girildiğinde
+   iki boyut hesaplanır. Mesafeleri düzenleyebilir veya silerek manuel girişe dönebilirsiniz.
+   Tahmin içeren çözümler yalnızca kayıtsız önizleme sağlar. Eksik veya çelişkili
+   ölçülerle analiz başlamaz. Video değişince kalibrasyon geçersiz olur.
+   Doğrulama kullanıcı beyanına ve tutarlılık kontrolüne dayanır, sertifika değildir.
 4. Kalibrasyonu uygulayıp **Analizi başlat** düğmesine basın. Analiz ayrı bir
    QThread üzerinde çalışır. İhlal anında yeterli oy almamış plakalar boş kalır.
    Daha sonra okunan plakalar önceki ihlallere otomatik eklenmez.

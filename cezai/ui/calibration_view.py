@@ -5,12 +5,14 @@ from pathlib import Path
 from PyQt6 import uic
 from PyQt6.QtCore import QLocale, QPointF, QRectF, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import QSizePolicy, QWidget
+from PyQt6.QtWidgets import (QSizePolicy, QWidget, QComboBox, QPushButton, QDialog,
+                                 QFormLayout, QDialogButtonBox, QDoubleSpinBox, QHBoxLayout)
 
 from cezai.core.exceptions import CalibrationError
 from cezai.core.observers import ViolationSubject
 from cezai.core.pipeline import FrameResult
-from cezai.ui.calibration import CalibrationData, image_rect, viewport_to_pixel
+from cezai.ui.calibration import image_rect, viewport_to_pixel
+from cezai.ui.physical_scale import PhysicalReference, ReferenceCalibration, ScaleSolution, solve_scale, video_stamp
 from cezai.ui.radar_view import bgr_to_qimage
 from cezai.vision.auto_calibration import suggest_calibration
 from cezai.vision.video_reader import VideoReader
@@ -28,6 +30,9 @@ class CalibrationCanvas(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.image = None
         self.points = ()
+        self.picking = False
+        self.first = None
+        self.references = ()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -62,6 +67,17 @@ class CalibrationCanvas(QWidget):
             painter.drawText(QRectF(point.x() - 11, point.y() - 11, 22, 22),
                              Qt.AlignmentFlag.AlignCenter, str(number))
 
+        def screen(point):
+            return QPointF(left + point[0]*width/self.image.width(), top + point[1]*height/self.image.height())
+
+        painter.setPen(QPen(QColor("#ffcb63"), 2))
+        for number, ref in enumerate(self.references, 1):
+            a, b = screen(ref.start), screen(ref.end)
+            painter.drawLine(a, b)
+            painter.drawText((a+b)/2 - QPointF(0, 5), f"R{number}")
+        if self.first is not None:
+            painter.drawEllipse(screen(self.first), 5, 5)
+
     def mousePressEvent(self, event) -> None:
         if self.image is None or not self.isEnabled() or event.button() != Qt.MouseButton.LeftButton:
             return
@@ -69,7 +85,7 @@ class CalibrationCanvas(QWidget):
         left, top, w, h = image_rect(self.width(), self.height(), self.image.width(), self.image.height())
         for idx, (x, y) in enumerate(self.points):
             pos = QPointF(left + x * w / self.image.width(), top + y * h / self.image.height())
-            if (pos - event.position()).manhattanLength() <= 14:
+            if not self.picking and (pos - event.position()).manhattanLength() <= 14:
                 self._drag = idx
                 return
         point = viewport_to_pixel(event.position().x(), event.position().y(), self.width(), self.height(),
@@ -104,6 +120,7 @@ class CalibrationView(QWidget):
         self._width_value = self._length_value = 0.0
         self.canvas = CalibrationCanvas(self)
         self.imageLayout.addWidget(self.canvas)
+        self._build_references()
         self.calibrationLayout.setStretchFactor(self.imageContainer, 1)
         self.canvas.point_moved.connect(self.move_point)
         self.pointIndex.currentIndexChanged.connect(self._sync_coordinates)
@@ -128,6 +145,150 @@ class CalibrationView(QWidget):
             spin.setGroupSeparatorShown(False)
         self._refresh()
 
+    def _build_references(self):
+        self.solution = None
+        self.confidence = "Manuel"
+        self.referenceBar = QWidget()
+        row = QHBoxLayout(self.referenceBar)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.manualSource = QComboBox()
+        self.manualSource.addItems(["Gerçek ölçü", "Tahmini ölçü"])
+        self.manualSource.currentIndexChanged.connect(self._source_changed)
+        self.measureLayout.addWidget(self.manualSource)
+        self.pickButton = QPushButton("Mesafe ekle")
+        self.pickButton.setCheckable(True)
+        self.pickButton.toggled.connect(self._pick)
+        self.referenceList = QComboBox()
+        self.referenceList.setMinimumContentsLength(12)
+        self.referenceList.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.changeButton = QPushButton("Düzenle")
+        self.changeButton.clicked.connect(self._edit_distance)
+        self.removeButton = QPushButton("Sil")
+        self.removeButton.clicked.connect(self._remove_distance)
+        for widget in (self.pickButton, self.referenceList, self.changeButton, self.removeButton):
+            row.addWidget(widget, int(widget is self.referenceList))
+        self.calibrationLayout.insertWidget(self.calibrationLayout.indexOf(self.geometryLabel)+1, self.referenceBar)
+        self.scaleLabel.setWordWrap(True)
+
+    def _source_changed(self):
+        if not self.manualSource.currentIndex() and not self.solution:
+            self._fill_dimensions(None)
+        self._invalidate()
+        self._refresh()
+
+    def _pick(self, enabled):
+        self.canvas.picking = enabled
+        self.canvas.first = None
+        self.pickButton.setText("Vazgeç" if enabled else "Mesafe ekle")
+        if enabled:
+            self._invalidate()
+        self._refresh()
+        if enabled:
+            self.set_status("Dörtgen içinde, aynı yol düzleminde iki nokta seçin. Mesafeler manuel alanların yerini alır.")
+
+    def _edit_distance(self):
+        index = self.referenceList.currentIndex()
+        if self._editable() and index >= 0:
+            ref = self.canvas.references[index]
+            self._distance_dialog(ref.start, ref.end, index)
+
+    def _distance_dialog(self, a, b, index=None):
+        original = self.canvas.references
+        video = self.video_path
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Yol düzleminde mesafe")
+        form = QFormLayout(dialog)
+        distance = QDoubleSpinBox()
+        distance.setLocale(self.widthInput.locale())
+        distance.setDecimals(4)
+        distance.setRange(0, 100000)
+        distance.setSpecialValueText("Mesafeyi girin")
+        source = QComboBox()
+        source.addItems(["Tahmin", "Şerit standardı varsayımı", "Çizgi standardı varsayımı", "Gerçek yol ölçümü"])
+        if index is not None:
+            distance.setValue(original[index].distance_m)
+            source.setCurrentText(original[index].source)
+        form.addRow("Mesafe (m)", distance)
+        form.addRow("Kaynak", source)
+        buttons = QDialogButtonBox()
+        buttons.addButton("Kaydet", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton("İptal", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if not accepted or not self._editable() or self.video_path != video or original is not self.canvas.references:
+            return
+        try:
+            ref = PhysicalReference(a, b, distance.value(), source.currentText(), source.currentIndex() == 3)
+            refs = list(original)
+            if index is None:
+                refs.append(ref)
+            else:
+                refs[index] = ref
+            self._replace_references(tuple(refs))
+        except (CalibrationError, ValueError) as error:
+            self.set_status(str(error), True)
+
+    def _remove_distance(self):
+        index = self.referenceList.currentIndex()
+        refs = self.canvas.references
+        if self._editable() and index >= 0:
+            try:
+                self._replace_references(refs[:index]+refs[index+1:])
+            except (ValueError, CalibrationError) as error:
+                self.set_status(str(error), True)
+
+    def _replace_references(self, refs):
+        problem = None
+        try:
+            result = solve_scale(self.canvas.points, refs) if refs else None
+        except (CalibrationError, ValueError) as error:
+            # Keep rejected inputs editable, never keep an earlier accepted solution active.
+            problem = str(error)
+            result = ScaleSolution(None, None, "Çelişkili")
+        self._invalidate()
+        self.canvas.references = refs
+        self.solution = result
+        self.referenceList.clear()
+        for i, r in enumerate(refs):
+            error = f" · fark {result.residuals[i]:+.4f} m" if result.residuals else ""
+            self.referenceList.addItem(f"R{i+1} · {r.distance_m:.4f} m · {r.source}{error}")
+            self.referenceList.setItemData(i, f"{r.start} → {r.end} px", Qt.ItemDataRole.ToolTipRole)
+        if refs:
+            self.referenceList.setCurrentIndex(len(refs)-1)
+        self._fill_dimensions(result)
+        self._refresh()
+        if problem:
+            self.set_status(problem, True)
+        elif not result or result.status == "Belirlenemedi":
+            missing = ("Uzunluk" if result and result.width_m else
+                       "Genişlik" if result and result.length_m else "İki yön")
+            self.set_status(missing + " için ek yol referansı gerekiyor. Manuel giriş için tüm mesafeleri silin.")
+        elif result.status == "Çelişkili":
+            ids = [f"R{i+1}" for i, r in enumerate(refs)
+                   if result.residuals and abs(result.residuals[i]) > .05*r.distance_m]
+            self.set_status("Uyumsuz veya kararsız referanslar. " + ", ".join(ids or
+                            [f"R{i+1}" for i in range(len(refs))]), True)
+        else:
+            self.set_status("Ölçek mesafelerden hesaplandı. Yolun düz ve dörtgenin gerçekte dikdörtgen olduğunu kontrol edin.")
+
+    def _fill_dimensions(self, result):
+        for spin, value in ((self.widthInput, result.width_m if result else None),
+                            (self.lengthInput, result.length_m if result else None)):
+            spin.blockSignals(True)
+            spin.setValue(value or 0)
+            spin.blockSignals(False)
+        self._width_value, self._length_value = self.widthInput.value(), self.lengthInput.value()
+
+    def _reset_references(self):
+        self.pickButton.setChecked(False)
+        self.canvas.references = ()
+        self.referenceList.clear()
+        self.solution = None
+        self._fill_dimensions(None)
+
     def set_suggesting(self, active):
         self.suggestProgress.setVisible(active)
         self.cancelButton.setVisible(active)
@@ -136,6 +297,8 @@ class CalibrationView(QWidget):
             self.suggestProgress.setRange(0, 0)
 
     def _manual_geometry(self):
+        self.confidence = "Manuel"
+        self._reset_references()
         self.geometryLabel.setText("Geometri güveni: Manuel seçim · Otomatik değerlendirme yok.")
 
     def show_suggestion(self, result):
@@ -145,17 +308,19 @@ class CalibrationView(QWidget):
             self.set_status(f"Geometri güveni: {result.confidence} · {result.reason} Seçim korundu.", True)
             return
         self._invalidate()
+        self._reset_references()
+        self.confidence = result.confidence
         self.canvas.points = result.points
         self.pointIndex.setCurrentIndex(0)
-        self.widthInput.setValue(0)
-        self.lengthInput.setValue(0)
         self.geometryLabel.setText(f"Geometri güveni: {result.confidence} · {result.reason}")
-        self.set_status("Öneri uygulanmadı. Noktaları kontrol edin ve gerçek ölçüleri girin.")
+        self.set_status("Geometri önerildi. Gerçek ölçüleri girin veya mesafe ekleyin.")
         self._refresh()
 
     def _sync_coordinates(self):
         index = self.pointIndex.currentIndex()
         if not self.has_frame or not 0 <= index < len(self.canvas.points):
+            self.pointX.setValue(0)
+            self.pointY.setValue(0)
             return
         x, y = self.canvas.points[index]
         for spin, value, limit in ((self.pointX, x, self.canvas.image.width()),
@@ -196,13 +361,7 @@ class CalibrationView(QWidget):
         self.canvas.image = None
         self.canvas.points = ()
         self._manual_geometry()
-        self.widthInput.blockSignals(True)
-        self.lengthInput.blockSignals(True)
-        self.widthInput.setValue(0)
-        self.lengthInput.setValue(0)
-        self._width_value = self._length_value = 0.0
-        self.widthInput.blockSignals(False)
-        self.lengthInput.blockSignals(False)
+        self.manualSource.setCurrentIndex(0)
         self._invalidate()
         self.sourceLabel.setText(Path(path).name if path else "Önce radar ekranındaki “Video seç” düğmesini kullanın.")
         self.set_status("Kalibrasyon uygulanmadı. Yol ölçüleri kullanıcı tarafından girilmelidir.")
@@ -211,6 +370,7 @@ class CalibrationView(QWidget):
     def set_frame(self, path: str, frame) -> None:
         if self.video_path != str(Path(path).resolve()):
             return  # Never apply a late preview from another video.
+        self._frame_stamp = video_stamp(self.video_path)
         self.canvas.image = bgr_to_qimage(frame)
         self.canvas.points = ()
         self._manual_geometry()
@@ -246,13 +406,20 @@ class CalibrationView(QWidget):
             self.pointIndex.setCurrentIndex(count - 1)
         self._sync_coordinates()
         entered = self.widthInput.value() > 0 and self.lengthInput.value() > 0
-        self.scaleLabel.setText("Fiziksel ölçek: Manuel · Doğrulanmadı" if entered else
-                                "Fiziksel ölçek: Belirlenemedi")
-        self.widthInput.setReadOnly(not editable)
-        self.lengthInput.setReadOnly(not editable)
+        solved = self.solution is not None
+        status = self.solution.status if solved else (
+            ("Tahmini" if self.manualSource.currentIndex() else "Gerçek ölçü girişi") if entered else "Belirlenemedi")
+        self.scaleLabel.setText("Fiziksel ölçek: " + (self.data.status if self.data else status))
+        self.referenceBar.setEnabled(editable and count == 4)
+        for button in (self.changeButton, self.removeButton):
+            button.setEnabled(solved and not self.canvas.picking)
+        self.manualSource.setVisible(not solved)
+        self.manualSource.setEnabled(editable and not solved)
+        self.widthInput.setReadOnly(not editable or solved)
+        self.lengthInput.setReadOnly(not editable or solved)
         self.undoButton.setEnabled(editable and bool(self.canvas.points))
         self.clearButton.setEnabled(editable and bool(self.canvas.points))
-        self.applyButton.setEnabled(editable and len(self.canvas.points) == 4
+        self.applyButton.setEnabled(editable and len(self.canvas.points) == 4 and not self.canvas.picking
                                     and self.widthInput.value() > 0 and self.lengthInput.value() > 0)
         corners = ("üst/uzak sol", "üst/uzak sağ", "alt/yakın sağ", "alt/yakın sol")
         self.pointInstruction.setText(
@@ -264,6 +431,16 @@ class CalibrationView(QWidget):
 
     @pyqtSlot(float, float)
     def add_point(self, x: float, y: float) -> None:
+        if self.canvas.picking and self._editable() and self.has_frame:
+            if self.canvas.first is None:
+                self.canvas.first = (x, y)
+                self.canvas.update()
+                self.set_status("İkinci yol noktasını seçin.")
+            else:
+                first = self.canvas.first
+                self.pickButton.setChecked(False)
+                self._distance_dialog(first, (x, y))
+            return
         if not self._editable() or not self.has_frame or len(self.canvas.points) >= 4:
             return
         if not (0 <= x < self.canvas.image.width() and 0 <= y < self.canvas.image.height()):
@@ -272,7 +449,6 @@ class CalibrationView(QWidget):
         if (x, y) in self.canvas.points:
             self.set_status("Aynı nokta tekrar seçilemez.", True)
             return
-        self._manual_geometry()
         self.canvas.points += ((x, y),)
         self._invalidate()
         self.set_status("Noktalar değişti; kalibrasyon henüz uygulanmadı.")
@@ -298,7 +474,7 @@ class CalibrationView(QWidget):
 
     @pyqtSlot(float)
     def _measure_changed(self, value: float) -> None:
-        if not self._editable():
+        if not self._editable() or self.solution:
             for widget, previous in ((self.widthInput, self._width_value), (self.lengthInput, self._length_value)):
                 widget.blockSignals(True)
                 widget.setValue(previous)
@@ -315,15 +491,27 @@ class CalibrationView(QWidget):
             self.set_status("Kalibrasyon için yetki, video karesi ve boşta bir oturum gerekiyor.", True)
             return
         try:
-            data = CalibrationData(self.video_path, self.canvas.image.width(), self.canvas.image.height(),
-                                   self.canvas.points, self.widthInput.value(), self.lengthInput.value())
+            result = self.solution
+            if self.canvas.picking or (result and result.status not in ("Tahmini", "Doğrulanmış")):
+                raise ValueError("Önce yol referanslarını tamamlayın.")
+            data = ReferenceCalibration(
+                self.video_path, self.canvas.image.width(), self.canvas.image.height(), self.canvas.points,
+                result.width_m if result else self.widthInput.value(),
+                result.length_m if result else self.lengthInput.value(), self.canvas.references,
+                self.confidence, not result and bool(self.manualSource.currentIndex()))
         except (CalibrationError, ValueError, TypeError) as error:
             self._invalidate()
             self.set_status(f"Kalibrasyon geçersiz: {error}", True)
             return
+        if data.stamp != self._frame_stamp:
+            self._invalidate()
+            self.set_status("Video değişmiş. Yeniden seçin.", True)
+            return
         self.data = data
         self.calibration_changed.emit(data)
-        self.set_status("Kalibrasyon uygulandı. Analiz başlatılırken video ve sistem önkoşulları denetlenir.")
+        self._refresh()
+        self.set_status("Kalibrasyon uygulandı. " + ("Tahmini önizleme · Kayıt kapalı."
+                        if data.status == "Tahmini" else "Referans kabul edildi. Ölçüler kullanıcı beyanına dayanır."))
 
 
 class FirstFramePipeline:
