@@ -1,6 +1,10 @@
 """Interactive calibration, with all points stored in original image pixels."""
 
 from pathlib import Path
+from dataclasses import replace
+from PyQt6.QtWidgets import QCheckBox, QMenu
+from cezai.ui.calibration_cache import CalibrationCache
+from cezai.ui.physical_scale import drag_bounds, project_area
 
 from PyQt6 import uic
 from PyQt6.QtCore import QLocale, QPointF, QRectF, Qt, pyqtSignal, pyqtSlot
@@ -27,6 +31,7 @@ class CalibrationCanvas(QWidget):
         super().__init__(parent)
         self.setMinimumSize(360, 200)
         self._drag = None
+        self.dynamic = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.image = None
         self.points = ()
@@ -50,6 +55,10 @@ class CalibrationCanvas(QWidget):
         if len(polygon) == 4:
             painter.setBrush(QColor(50, 138, 245, 65))
             painter.drawPolygon(polygon)
+            if self.dynamic:
+                painter.setBrush(QColor("#67dfd3"))
+                for i in range(4):
+                    painter.drawEllipse((polygon[i]+polygon[(i+1)%4])/2, 6, 6)
             for index, label in enumerate(("Genişlik", "Uzunluk")):
                 mid = (polygon[index] + polygon[index + 1]) / 2
                 rect = QRectF(max(0, min(mid.x() - 38, self.width() - 76)),
@@ -83,6 +92,21 @@ class CalibrationCanvas(QWidget):
             return
         self._drag = None
         left, top, w, h = image_rect(self.width(), self.height(), self.image.width(), self.image.height())
+        if self.dynamic and not self.picking:
+            poly = QPolygonF([QPointF(left+x*w/self.image.width(), top+y*h/self.image.height())
+                              for x,y in self.points])
+            handles = list(poly)+[(poly[i]+poly[(i+1)%4])/2 for i in range(4)]
+            for i, handle in enumerate(handles):
+                if (handle-event.position()).manhattanLength() <= 16:
+                    self._drag = i
+                    break
+            if self._drag is None and poly.containsPoint(event.position(), Qt.FillRule.OddEvenFill):
+                self._drag = 8
+            if self._drag is not None:
+                self.origin = ((event.position().x()-left)*self.image.width()/w,
+                               (event.position().y()-top)*self.image.height()/h)
+                self.original = self.dynamic
+            return
         for idx, (x, y) in enumerate(self.points):
             pos = QPointF(left + x * w / self.image.width(), top + y * h / self.image.height())
             if not self.picking and (pos - event.position()).manhattanLength() <= 14:
@@ -122,7 +146,23 @@ class CalibrationView(QWidget):
         self.imageLayout.addWidget(self.canvas)
         self._build_references()
         self.calibrationLayout.setStretchFactor(self.imageContainer, 1)
-        self.canvas.point_moved.connect(self.move_point)
+        self.canvas.point_moved.connect(self._drag_point)
+        self.anchor = None
+        self.advanced = QPushButton("Gelişmiş Kalibrasyon")
+        self.advanced.setCheckable(True)
+        self.keep = QCheckBox("Perspektifi koru")
+        self.keep.setChecked(True)
+        self.actionLayout.addWidget(self.keep)
+        self.actionLayout.addWidget(self.advanced)
+        self.editButton.setText("Koordinatı Uygula")
+        self.suggestButton.setText("Yeniden analiz et")
+        self.historyButton = QPushButton("Öneriler")
+        self.suggestLayout.addWidget(self.historyButton)
+        self.history = QMenu(self)
+        self.historyButton.setMenu(self.history)
+        self.advanced.toggled.connect(self._details)
+        self.keep.toggled.connect(self._lock_mode)
+        self._details(False)
         self.pointIndex.currentIndexChanged.connect(self._sync_coordinates)
         self.suggestProgress.setStyleSheet(
             "QProgressBar { background: #101d30; color: #edf5ff; border: 1px solid #30435e;"
@@ -145,8 +185,83 @@ class CalibrationView(QWidget):
             spin.setGroupSeparatorShown(False)
         self._refresh()
 
+    def _details(self, visible):
+        for widget in (self.instructionsLabel, self.pointsLabel, self.pointIndex, self.pointX,
+                       self.pointY, self.editButton, self.referenceBar, self.geometryLabel,
+                       self.undoButton, self.clearButton):
+            widget.setVisible(visible)
+        self.manualSource.setVisible(visible and not self.solution)
+
+    def _lock_mode(self, checked):
+        if not checked:
+            self.advanced.setChecked(True)
+            self.last_bounds = self.canvas.dynamic
+            self.canvas.dynamic = None
+            self.set_status("Serbest düzenleme. Nokta değişince ölçüler sıfırlanır.")
+        elif self.anchor:
+            self.restore(self.anchor, self.last_bounds)
+        elif self.data:
+            self.restore(self.data)
+        elif len(self.canvas.points) == 4 and self.widthInput.value() and self.lengthInput.value():
+            self.apply()
+        self._refresh()
+
+    def restore(self, ref, bounds=None):
+        self.anchor = ref
+        self.last_bounds = bounds or ref.bounds
+        self.geometryLabel.setText(f"Geometri güveni: {ref.geometry_confidence}")
+        if ref.automatic:
+            estimate = ref.automatic
+            ranges = " · ".join(f"{name} {interval[0]:.2f}–{interval[1]:.2f} m"
+                                for name, interval in (("G",estimate.width_range),("U",estimate.length_range))
+                                if interval)
+            self.scaleLabel.setToolTip(estimate.details+" · Referans "+ranges)
+        self.confidence = ref.geometry_confidence
+        self.manualSource.blockSignals(True)
+        self.manualSource.setCurrentIndex(int(ref.status == "Tahmini"))
+        self.manualSource.blockSignals(False)
+        self.canvas.points = ref.source_points
+        if ref.references and self.canvas.references != ref.references:
+            self._replace_references(ref.references)
+            self.anchor = ref
+        self.automatic = ref.automatic
+        self.canvas.dynamic = None
+        area = bounds or ref.bounds or (0.,0.,ref.target_width_m,ref.target_length_m)
+        if self.keep.isChecked():
+            self.canvas.dynamic = area
+        self.canvas.points = project_area(ref, area) if bounds or ref.bounds else ref.source_points
+        self._fill_dimensions(replace(ref.solution, width_m=area[2]-area[0], length_m=area[3]-area[1]))
+        self._refresh()
+
+    def _drag_point(self, index, x, y):
+        if not self.canvas.dynamic:
+            return self.move_point(index,x,y)
+        if not self._editable():
+            return
+        try:
+            bounds = drag_bounds(self.anchor, self.canvas.original, index, self.canvas.origin, (x,y))
+            projected = project_area(self.anchor, bounds)
+        except ValueError as error:
+            self.set_status(str(error), True)
+            return
+        if self.data is not None:
+            self._invalidate()
+        self.canvas.dynamic = bounds
+        self.canvas.points = projected
+        self._fill_dimensions(replace(self.anchor.solution, width_m=bounds[2]-bounds[0],
+                                      length_m=bounds[3]-bounds[1]))
+        self._sync_coordinates()
+        self.pointsLabel.setText(" · ".join(f"{x:.1f}, {y:.1f}" for x,y in projected))
+        self.canvas.update()
+        outside = (min(bounds[:2]) < 0 or bounds[2] > self.anchor.target_width_m
+                   or bounds[3] > self.anchor.target_length_m)
+        self.set_status("Referans dışında. Yol düzleminin devamını kontrol edin." if outside
+                        else "Perspektif korunuyor. Alanı uygulayın.")
+
     def _build_references(self):
+        self.anchor = self.canvas.dynamic = None
         self.automatic = None
+        self.scaleLabel.setToolTip("")
         self.solution = None
         self.confidence = "Manuel"
         self.referenceBar = QWidget()
@@ -172,6 +287,7 @@ class CalibrationView(QWidget):
         self.scaleLabel.setWordWrap(True)
 
     def _source_changed(self):
+        self.anchor = self.canvas.dynamic = None
         self.automatic = None
         if not self.manualSource.currentIndex() and not self.solution:
             self._fill_dimensions(None)
@@ -253,6 +369,7 @@ class CalibrationView(QWidget):
             result = ScaleSolution(None, None, "Çelişkili")
         self._invalidate()
         self.canvas.references = refs
+        self.anchor = self.canvas.dynamic = None
         self.automatic = None
         self.solution = result
         self.referenceList.clear()
@@ -290,7 +407,9 @@ class CalibrationView(QWidget):
         self.pickButton.setChecked(False)
         self.canvas.references = ()
         self.referenceList.clear()
+        self.anchor = self.canvas.dynamic = None
         self.automatic = None
+        self.scaleLabel.setToolTip("")
         self.solution = None
         self._fill_dimensions(None)
 
@@ -326,7 +445,13 @@ class CalibrationView(QWidget):
             ranges = " · ".join(f"{axis} {lo:.2f}–{hi:.2f} m" for axis, bounds in
                                 (("G", estimate.width_range), ("U", estimate.length_range))
                                 if bounds for lo, hi in [bounds])
-            self.set_status(f"{estimate.status} · {estimate.details} · {ranges} · Belirsizlik yüksek")
+            self.scaleLabel.setToolTip(estimate.details+" · "+ranges)
+            self.set_status("Öneri hazır. Tahmin belirsizliği yüksek." if ranges else "Fiziksel ölçek belirlenemedi.")
+            if estimate.status == "Tahmini" and self.keep.isChecked():
+                ref = ReferenceCalibration(self.video_path, self.canvas.image.width(), self.canvas.image.height(),
+                                           result.points, estimate.width_m, estimate.length_m,
+                                           geometry_confidence=result.confidence, automatic=estimate)
+                self.restore(ref)
         else:
             self.set_status("Geometri önerildi. Gerçek ölçüleri girin veya mesafe ekleyin.")
         self._refresh()
@@ -344,7 +469,10 @@ class CalibrationView(QWidget):
             spin.setValue(value)
 
     def _edit_point(self):
-        self.move_point(self.pointIndex.currentIndex(), self.pointX.value(), self.pointY.value())
+        edit = self.pointIndex.currentIndex(), self.pointX.value(), self.pointY.value()
+        if self.canvas.dynamic:
+            self.keep.setChecked(False)
+        self.move_point(*edit)
 
     def move_point(self, index, x, y):
         points = self.canvas.points
@@ -426,11 +554,16 @@ class CalibrationView(QWidget):
             ("Tahmini" if self.manualSource.currentIndex() else "Gerçek ölçü girişi") if entered else "Belirlenemedi")
         if self.automatic:
             status = self.automatic.status
+            if bool(self.automatic.width_m) != bool(self.automatic.length_m):
+                status = "Kısmi tahmin"
         self.scaleLabel.setText("Fiziksel ölçek: " + (self.data.status if self.data else status))
         self.referenceBar.setEnabled(editable and count == 4)
         for button in (self.changeButton, self.removeButton):
             button.setEnabled(solved and not self.canvas.picking)
-        self.manualSource.setVisible(not solved)
+        self.manualSource.setVisible(self.advanced.isChecked() and not solved)
+        self.keep.setEnabled(editable)
+        self.canvas.setToolTip("Köşe ve kenarlardan boyutlandırın, içeriden taşıyın." if self.canvas.dynamic else "Ölçek belirlenene kadar köşeler serbesttir.")
+        self.historyButton.setEnabled(editable)
         self.manualSource.setEnabled(editable and not solved)
         self.widthInput.setReadOnly(not editable or solved)
         self.lengthInput.setReadOnly(not editable or solved)
@@ -497,7 +630,9 @@ class CalibrationView(QWidget):
                 widget.setValue(previous)
                 widget.blockSignals(False)
             return
+        self.anchor = self.canvas.dynamic = None
         self.automatic = None
+        self.scaleLabel.setToolTip("")
         self._width_value, self._length_value = self.widthInput.value(), self.lengthInput.value()
         self._invalidate()
         self.set_status("Ölçüler değişti; yeniden “Kalibrasyonu uygula” seçilmelidir.")
@@ -512,11 +647,14 @@ class CalibrationView(QWidget):
             result = self.solution
             if self.canvas.picking or (result and result.status not in ("Tahmini", "Doğrulanmış")):
                 raise ValueError("Önce yol referanslarını tamamlayın.")
-            data = ReferenceCalibration(
-                self.video_path, self.canvas.image.width(), self.canvas.image.height(), self.canvas.points,
-                result.width_m if result else self.widthInput.value(),
-                result.length_m if result else self.lengthInput.value(), self.canvas.references,
-                self.confidence, not result and bool(self.manualSource.currentIndex()), self.automatic)
+            if self.anchor:
+                data = replace(self.anchor, bounds=self.canvas.dynamic or self.last_bounds or ())
+            else:
+                data = ReferenceCalibration(
+                    self.video_path, self.canvas.image.width(), self.canvas.image.height(), self.canvas.points,
+                    result.width_m if result else self.widthInput.value(),
+                    result.length_m if result else self.lengthInput.value(), self.canvas.references,
+                    self.confidence, not result and bool(self.manualSource.currentIndex()), self.automatic)
         except (CalibrationError, ValueError, TypeError) as error:
             self._invalidate()
             self.set_status(f"Kalibrasyon geçersiz: {error}", True)
@@ -526,6 +664,8 @@ class CalibrationView(QWidget):
             self.set_status("Video değişmiş. Yeniden seçin.", True)
             return
         self.data = data
+        if self.keep.isChecked():
+            self.restore(data)
         self.calibration_changed.emit(data)
         self._refresh()
         self.set_status("Kalibrasyon uygulandı. " + ("Tahmini önizleme · Kayıt kapalı."
@@ -536,6 +676,8 @@ class FirstFramePipeline:
     """Preview session adapter. Suggestions are read only after the worker joins."""
 
     def __init__(self, path: str, reader_factory=VideoReader, *, weights=None) -> None:
+        self.prepare = self.cached = self.force = False
+        self.cache = None
         self.weights = weights
         self.result = None
         self.progress = (0, 0)
@@ -546,10 +688,28 @@ class FirstFramePipeline:
         self.progress = (done, total)
 
     def run(self, *, should_stop):
+        if self.prepare:
+            initial_stamp = video_stamp(self.path)
+            with self.reader_factory(self.path) as reader:
+                yield FrameResult(0, 0., reader.get_frame(0), (), ())
+                try:
+                    self.cache = CalibrationCache(self.path, self.weights, reader, should_stop)
+                except InterruptedError:
+                    return
+                except OSError:
+                    self.cache = None
+                if initial_stamp != video_stamp(self.path):
+                    raise ValueError("Hazırlık sırasında video değişti.")
+                if self.cache and self.cache.read() and not self.force:
+                    self.cached = True
+                    self.result = self.cache.ai
+                    return
         if self.weights is not None:
             self.result = suggest_calibration(self.path, self.weights, should_stop=should_stop,
                                               progress=self._progress, reader_factory=self.reader_factory,
                                               scale_callback=estimate_scale)
+            if self.prepare and initial_stamp != video_stamp(self.path):
+                raise ValueError("Analiz sırasında video değişti.")
             return
         reader = None
         primary = None

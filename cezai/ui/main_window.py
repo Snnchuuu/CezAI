@@ -16,6 +16,7 @@ from cezai.ui.theme import STYLESHEET
 from cezai.ui.icons import navigation_icon
 from cezai.ui.workers import VideoSession, WorkerError
 from cezai.ui.auth import AuthService, AuthStorageError, SessionExpiredError, UserIdentity, require_permission
+from cezai.core.exceptions import CalibrationError
 from cezai.ui.calibration_view import CalibrationView, FirstFramePipeline
 from cezai.ui.admin_service import AdminService
 from cezai.ui.admin_view import AdminView
@@ -82,6 +83,11 @@ class MainWindow(QMainWindow):
         self.preview_session = VideoSession()
         self._preview_pipeline_factory = preview_pipeline_factory
         self._preview_video_path = None
+        self._cache = self._pending_video = self._proposal = None
+        self._request = 0
+        for label, mode in (("AI önerisine dön","ai"), ("Optimal alana dön","optimal"),
+                            ("Son uygulananı yükle","user")):
+            self.calibration_view.history.addAction(label, lambda checked=False, m=mode: self._restore_choice(m))
         self._suggestion_job = None
         self._suggestion_timer = QTimer(self)
         self._suggestion_timer.setInterval(120)
@@ -236,6 +242,9 @@ class MainWindow(QMainWindow):
     @pyqtSlot(object)
     def _calibration_changed(self, data) -> None:
         self.calibration_data = data
+        if data and self._cache:
+            self._cache.user = data
+            self._save_cache()
         self._estimated = getattr(data, "status", None) == "Tahmini"
         if hasattr(self, "radar"):
             self.radar.reset()
@@ -246,12 +255,53 @@ class MainWindow(QMainWindow):
             self.radar.startButton.setText("Tahmini önizleme" if self._estimated else "Analizi başlat")
         self._refresh_controls()
 
-    def _start_suggestion(self):
+    def _save_cache(self):
+        try:
+            self._cache.save()
+        except (OSError, ValueError, TypeError):
+            logging.exception("Kalibrasyon saklanamadı")
+            self.footerStatus.setText("Kalibrasyon yerel belleğe yazılamadı.")
+
+    def _restore_choice(self, mode):
+        view = self.calibration_view
+        if not self._can_calibrate() or not view.has_frame:
+            return
+        if mode == "user":
+            if not self._cache or not self._cache.user:
+                view.set_status("Kayıtlı kullanıcı kalibrasyonu yok.")
+                return
+            view._invalidate()
+            view._reset_references()
+            view.keep.setChecked(True)
+            view.restore(self._cache.user)
+            view.set_status("Son kalibrasyon yüklendi. Kontrol edip uygulayın.")
+        elif self._proposal:
+            view.keep.setChecked(True)
+            try:
+                view.show_suggestion(self._proposal)
+            except (ValueError, ArithmeticError, CalibrationError) as error:
+                view.set_status(f"Öneri kullanılamadı. {error}", True)
+                return
+            if mode == "optimal" and view.anchor and self._proposal.optimal:
+                ref = view.anchor
+                try:
+                    view.restore(ref, tuple(a*b for a,b in zip(self._proposal.optimal,
+                                 (ref.target_width_m,ref.target_length_m)*2)))
+                except ValueError:
+                    view.restore(ref)
+                    view.set_status("Önerilen alan geçersiz. Başlangıç alanı korundu.")
+            if self._proposal.metrics:
+                base, best = self._proposal.metrics
+                why = ("Perspektif hassasiyeti ve iz desteği iyileşti." if best[0] > base[0]
+                       else "Daha iyi iz desteği bulunamadı. İlk alan korundu.")
+                view.geometryLabel.setToolTip(f"{why} İz ve perspektif puanı {base[0]:.2f} → {best[0]:.2f}")
+
+    def _start_suggestion(self, checked=False, *, automatic=False):
         view = self.calibration_view
         if not self._can_calibrate():
             view.set_status("Geometri önerisi için yetkili ve boşta bir oturum gerekiyor.", True)
             return
-        if not view.has_frame:
+        if not view.has_frame and not automatic:
             view.set_status("İlk video karesi henüz hazır değil.", True)
             return
         if self._video_path is None or view.video_path != str(Path(self._video_path).resolve()):
@@ -259,6 +309,10 @@ class MainWindow(QMainWindow):
             return
         self._video_path = view.video_path
         job = FirstFramePipeline(self._video_path, weights=ModelResources().vehicle_weights)
+        job.prepare = automatic
+        job.force = not automatic
+        job.request = self._request
+        self._preview_video_path = self._video_path
         self._suggestion_job = job
         try:
             self.preview_session.start(lambda: job)
@@ -269,7 +323,7 @@ class MainWindow(QMainWindow):
         view.set_suggesting(True)
         self._suggestion_timer.start()
         view.set_status("Araç izleri ve yol çizgileri inceleniyor…")
-        self._set_state("preview_loading", "● Geometri önerisi hazırlanıyor…")
+        self._set_state("preview_loading", "● Kalibrasyon hazırlanıyor…")
 
     def _suggestion_progress(self):
         if self._suggestion_job is not None:
@@ -283,7 +337,7 @@ class MainWindow(QMainWindow):
         if self._video_path is None:
             self.calibration_view.set_status("Önce radar ekranından video seçin.")
             return
-        if self.calibration_view.has_frame:
+        if self.calibration_view.has_frame or self._suggestion_job:
             return
         if not self._can_calibrate():
             self.calibration_view.set_status("Aktif işlem sırasında kalibrasyon değiştirilemez.")
@@ -321,15 +375,31 @@ class MainWindow(QMainWindow):
             self._suggestion_timer.stop()
             view = self.calibration_view
             view.set_suggesting(False)
+            if self._pending_video and not self._closing and not self._logging_out:
+                path, self._pending_video = self._pending_video, None
+                self._set_state("idle", "Kalibrasyon hazırlanıyor.")
+                self._open_video(path)
+                return
             if outcome == "error":
                 self._refresh_controls()
             elif (outcome == "completed" and self._state == "preview_loading"
-                  and job.path == self._video_path == view.video_path
+                  and job.request == self._request and job.path == self._video_path == view.video_path
                   and job.result is not None and self._can_calibrate()):
                 self._set_state("idle", "● Geometri değerlendirmesi tamamlandı.")
-                view.show_suggestion(job.result)
+                if job.cache and job.cache.stamp != view._frame_stamp:
+                    view.set_status("Video değişti. Yeniden seçin.", True)
+                    return
+                self._proposal = job.result
+                if job.prepare:
+                    self._cache = job.cache
+                if self._cache and not job.cached:
+                    self._cache.ai = job.result
+                    self._save_cache()
+                self._restore_choice("user" if self._cache and self._cache.user else "optimal")
+                self.footerStatus.setText("Kayıtlı kalibrasyon yüklendi." if job.cached else
+                                          "Kalibrasyon önerisi hazır." if job.result.points else job.result.reason)
             else:
-                self._set_state("idle", "● Öneri uygulanmadı.")
+                self._set_state("idle", "● Kalibrasyon hazırlığı iptal edildi.")
                 view.set_status("Öneri uygulanmadı. Mevcut seçim korundu.")
         elif outcome != "error" and self._state != "error":
             message = "İlk kare hazır; referans noktalarını seçin." if self.calibration_view.has_frame else "Önizleme durduruldu."
@@ -362,7 +432,7 @@ class MainWindow(QMainWindow):
         authorized = bool(self._identity and self._identity.can("radar")) and not self._logging_out
         self.radar.startButton.setEnabled(not active and ready and not self._closing and authorized)
         self.radar.stopButton.setEnabled(active and self._state in {"starting", "running"})
-        self.radar.selectButton.setEnabled(not active and not self._closing and authorized)
+        self.radar.selectButton.setEnabled((not active or self._suggestion_job is not None) and not self._closing and authorized)
         self.radar.displayControls.setEnabled(not self._closing and authorized)
         self.logoutButton.setEnabled(self._identity is not None and not self._logging_out)
         self.calibration_view.set_locked(active or self._logging_out or self._closing)
@@ -379,8 +449,7 @@ class MainWindow(QMainWindow):
     def select_video(self) -> None:
         if not self.authorize_action("radar"):
             return
-        if (self.session.is_running or self.preview_session.is_running or self._closing
-                or self._state in {"starting", "running", "stopping", "preview_loading"}):
+        if (self.session.is_running or self._closing or (self.preview_session.is_running and not self._suggestion_job)):
             self.footerStatus.setText("● Aktif işlem sırasında video değiştirilemez.")
             return
         path, _ = QFileDialog.getOpenFileName(
@@ -393,12 +462,25 @@ class MainWindow(QMainWindow):
             self._on_error(WorkerError("Seçilen video dosyası bulunamadı.", "FileNotFoundError", path))
             return
         path = str(Path(path).resolve())
+        if self._suggestion_job:
+            if path != self._video_path or self._pending_video:
+                self._pending_video = path
+                self._request += 1
+                self.preview_session.stop()
+            return
+        self._open_video(path)
+
+    def _open_video(self, path):
+        self._request += 1
+        self._cache = self._proposal = None
         self._video_path = path
         self.calibration_view.set_video(path)
         name = Path(path).name
         self.radar.fileLabel.setText(name if len(name) <= 34 else name[:30] + "…")
         self.radar.fileLabel.setToolTip(path)
         self._set_state("idle", "● Video seçildi.")
+        if self._preview_pipeline_factory is FirstFramePipeline and Path(path).is_file() and Path(path).stat().st_size:
+            self._start_suggestion(automatic=True)
 
     @pyqtSlot()
     def start_processing(self) -> None:

@@ -124,6 +124,7 @@ class ReferenceCalibration(CalibrationData):
     geometry_confidence: str = "Manuel"
     manual_estimate: bool = False
     automatic: ScaleSolution | None = None
+    bounds: tuple = ()
     reference_id: str = field(init=False, default_factory=lambda: uuid4().hex)
     stamp: tuple | None = field(init=False)
     solution: ScaleSolution = field(init=False)
@@ -133,7 +134,7 @@ class ReferenceCalibration(CalibrationData):
 
     def __post_init__(self):
         super().__post_init__()
-        transformer = self.to_transformer()
+        transformer = super().to_transformer()
         _check_patch(transformer)
         refs = tuple(self.references)
         object.__setattr__(self, "references", refs)
@@ -156,6 +157,17 @@ class ReferenceCalibration(CalibrationData):
         h = transformer.matrix
         for name, matrix in (("matrix", h), ("inverse", np.linalg.inv(h))):
             object.__setattr__(self, name, tuple(map(tuple, matrix.tolist())))
+
+        if self.bounds:
+            project_area(self, self.bounds)
+
+    def to_transformer(self):
+        view = super().to_transformer()
+        if self.bounds and hasattr(self, "inverse"):
+            view.source_points = np.asarray(project_area(self, self.bounds), np.float32)
+            x, y, right, bottom = self.bounds
+            view.is_inside_target_area = lambda p: x <= p[0] <= right and y <= p[1] <= bottom
+        return view
 
     @property
     def status(self):
@@ -326,3 +338,36 @@ def _estimate_from_frames(proposal, size, frames):
                            status, width_range=width, length_range=length,
                            details=" · ".join(notes), marks=tuple(marks), lanes=lanes)
     return replace(proposal, scale_estimate=result)
+
+
+def project_area(ref, bounds):
+    area = MeasurementArea(ref.reference_id, *bounds)
+    x, y, r, b = bounds
+    w, l = ref.target_width_m, ref.target_length_m
+    if (min(area.width_m/w, area.length_m/l) < .06 or
+            min(x/w, y/l, 1-r/w, 1-b/l) < -.5):
+        raise ValueError("Alan çok küçük veya referans desteğinin dışında.")
+    corners = np.array([[x,y,1], [r,y,1], [r,b,1], [x,b,1]]) @ np.asarray(ref.inverse).T
+    z = corners[:, 2:]
+    anchor = np.asarray(ref.inverse)[2] @ [w/2,l/2,1]
+    if np.min(z/anchor) < .1 or np.max(z/anchor) > 5:
+        raise ValueError("Ufuk çizgisine veya tekilliğe çok yakın.")
+    points = corners[:, :2]/z
+    if (not np.isfinite(points).all() or points.min() < -.0001 or
+            np.any(points >= [ref.frame_width,ref.frame_height]) or
+            np.min(np.linalg.norm(points-np.roll(points,1,axis=0),axis=1)) < 8):
+        raise ValueError("Alan görüntü dışında veya perspektif çok hassas.")
+    return tuple(map(tuple, np.maximum(0, points).tolist()))
+
+
+def drag_bounds(ref, original, handle, start, end):
+    def world(p):
+        a, b, z = np.asarray(ref.matrix) @ [*p,1]
+        if abs(z) < 1e-7:
+            raise ValueError("Ufuk çizgisine çok yakın.")
+        return np.array([a,b])/z
+    dx, dy = world(end)-world(start)
+    bounds = list(original)
+    for i in ((0,1),(2,1),(2,3),(0,3),(1,),(2,),(3,),(0,),(0,1,2,3))[handle]:
+        bounds[i] += float((dx,dy)[i%2])
+    return tuple(bounds)

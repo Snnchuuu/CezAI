@@ -31,7 +31,7 @@ def window(qt_application):
     QCoreApplication.processEvents()
     yield widget
     widget.close()
-    wait_for(lambda: not widget.session.is_running)
+    wait_for(lambda: not widget.session.is_running and not widget.preview_session.is_running)
     widget.close()
     widget.deleteLater()
     QCoreApplication.processEvents()
@@ -67,13 +67,16 @@ def test_real_analysis_cannot_start_without_integration(window):
     assert "video seçimi ve kalibrasyon gerekiyor" in window.footerStatus.text()
 
 
-def test_file_selection_uses_dialog_without_opening_video(window, monkeypatch, tmp_path):
+def test_file_selection_starts_background_check_and_rejects_invalid_video(window, monkeypatch, tmp_path):
     path = tmp_path / "test_video.mp4"
     path.write_bytes(b"not a real video")
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
     window.radar.selectButton.click()
     assert window.radar.fileLabel.text() == path.name
-    assert "Video seçildi" in window.footerStatus.text()
+    assert window.preview_session.is_running
+    assert window.state == "preview_loading"
+    wait_for(lambda: not window.preview_session.is_running)
+    assert window.state == "error" and window.last_error
     assert not window.radar.startButton.isEnabled()  # a file alone is not calibration/video identity
 
 

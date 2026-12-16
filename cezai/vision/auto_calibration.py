@@ -30,6 +30,8 @@ class CalibrationSuggestion:
     trace_count: int = 0
     edge_count: int = 0
     scale_estimate: object | None = None
+    optimal: tuple = ()
+    metrics: tuple = ()
 
 
 # Work at a common image diagonal. All distances below are in these units.
@@ -545,4 +547,49 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
                 break
         if scale_callback and proposal.points and not should_stop():
             proposal = scale_callback(proposal, size, backgrounds)
+            if not should_stop():
+                proposal = recommend_area(proposal, _distinct(traces), scale, size)
         return None if should_stop() else proposal
+
+
+def recommend_area(proposal, traces, scale, size):
+    # Evaluate only within observed road boundaries. Retain the full patch on ties.
+    from dataclasses import replace
+    view = ViewTransformer(proposal.points, 1, 1)
+    samples = []
+    for track in traces:
+        xy = track[:, 1:3]/scale
+        uv = np.array(view.transform_points(xy))
+        if abs(uv[-1, 0]-uv[0, 0]) > .4*abs(uv[-1, 1]-uv[0, 1]):
+            continue
+        border = np.minimum(xy, size-xy).min(axis=1)
+        quality = track[:, 3]*np.minimum(1, track[:, 4]/32)*np.minimum(1, border/25)
+        samples.append((uv, quality))
+    inverse = np.linalg.inv(view.matrix)
+
+    def evaluate(bounds):
+        x, y, right, bottom = bounds
+        corners = np.float32([[x,y], [right,y], [right,bottom], [x,bottom]])
+        pixels = cv2.perspectiveTransform(corners[None], inverse)[0]
+        sensitivity = float(max(np.linalg.norm(np.array(view.transform_points(pixels+delta))-corners,
+                                               axis=1).max() for delta in ((1,0),(0,1))))
+        runs, score = [], 0.
+        for uv, quality in samples:
+            ids = np.flatnonzero(((uv >= [x,y]) & (uv <= [right,bottom])).all(axis=1))
+            if len(ids) < 5:
+                continue
+            run = max(np.split(ids, np.where(np.diff(ids)>1)[0]+1), key=len)
+            if len(run) >= 5:
+                runs.append(len(run))
+                score += (len(run)-4)*quality[run].mean()
+        return (float(score/(1+30*sensitivity)), len(runs), sum(runs), max(runs, default=0), sensitivity)
+
+    full = (0., 0., 1., 1.)
+    base = evaluate(full)
+    best, chosen = base, full
+    for trim in (.05, .1, .2):
+        for bounds in ((0,trim,1,1), (0,0,1,1-trim), (trim,0,1-trim,1)):
+            value = evaluate(bounds)
+            if value[1] >= base[1] and value[0] > max(best[0], base[0]*1.03):
+                best, chosen = value, bounds
+    return replace(proposal, optimal=chosen, metrics=(base, best))
