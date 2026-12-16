@@ -65,8 +65,8 @@ def test_calibration_turkish_numbers_steps_and_validation(tmp_path):
                                    (view.widthInput,"7,25",7.25)]:
             spin.lineEdit().setFocus();spin.lineEdit().selectAll();QTest.keyClicks(spin.lineEdit(),text)
             QTest.keyClick(spin.lineEdit(),Qt.Key.Key_Return)
-            assert spin.value()==expected and spin.decimals()==2
-        assert view.widthInput.text()=="7,25" and view.lengthInput.text()=="50,00"
+            assert spin.value()==expected and spin.decimals()==4
+        assert view.widthInput.text()=="7,2500" and view.lengthInput.text()=="50,0000"
         view.widthInput.stepUp();assert view.widthInput.value()==8.25
         view.widthInput.stepDown();assert view.widthInput.value()==7.25
         for point in [(10,10),(190,10),(190,90),(10,90)]:view.add_point(*point)

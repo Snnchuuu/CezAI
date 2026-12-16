@@ -19,7 +19,7 @@ from cezai.ui.auth import AuthService, AuthStorageError, SessionExpiredError, Us
 from cezai.ui.calibration_view import CalibrationView, FirstFramePipeline
 from cezai.ui.admin_service import AdminService
 from cezai.ui.admin_view import AdminView
-from cezai.ui.analysis import EvidenceStore, PROJECT_ROOT, RealAnalysisService
+from cezai.ui.analysis import EvidenceStore, ModelResources, PROJECT_ROOT, RealAnalysisService
 from cezai.ui.archive import ArchiveService
 from cezai.ui.archive_view import ArchiveView
 from cezai.ui.reporting import ReportService
@@ -81,6 +81,12 @@ class MainWindow(QMainWindow):
         self.preview_session = VideoSession()
         self._preview_pipeline_factory = preview_pipeline_factory
         self._preview_video_path = None
+        self._suggestion_job = None
+        self._suggestion_timer = QTimer(self)
+        self._suggestion_timer.setInterval(120)
+        self._suggestion_timer.timeout.connect(self._suggestion_progress)
+        self.calibration_view.suggestButton.clicked.connect(self._start_suggestion)
+        self.calibration_view.cancelButton.clicked.connect(self.stop_processing)
         self.preview_session.frame_ready.connect(self._on_preview_frame)
         self.preview_session.error.connect(self._on_preview_error)
         self.preview_session.finished.connect(self._on_preview_finished)
@@ -231,6 +237,31 @@ class MainWindow(QMainWindow):
         self.calibration_data = data
         self._refresh_controls()
 
+    def _start_suggestion(self):
+        view = self.calibration_view
+        if not self._can_calibrate() or not view.has_frame or view.video_path != self._video_path:
+            return
+        job = FirstFramePipeline(self._video_path, weights=ModelResources().vehicle_weights)
+        self._suggestion_job = job
+        try:
+            self.preview_session.start(lambda: job)
+        except Exception as error:
+            self._suggestion_job = None
+            view.set_status(f"Öneri başlatılamadı: {error}", True)
+            return
+        view.set_suggesting(True)
+        self._suggestion_timer.start()
+        view.set_status("Araç izleri ve yol çizgileri inceleniyor…")
+        self._set_state("preview_loading", "● Geometri önerisi hazırlanıyor…")
+
+    def _suggestion_progress(self):
+        if self._suggestion_job is not None:
+            done, total = self._suggestion_job.progress
+            bar = self.calibration_view.suggestProgress
+            bar.setRange(0, total)
+            bar.setValue(done)
+            bar.setFormat("%v / %m kare")
+
     def _load_calibration_frame(self) -> None:
         if self._video_path is None:
             self.calibration_view.set_status("Önce radar ekranından video seçin.")
@@ -261,13 +292,29 @@ class MainWindow(QMainWindow):
     @pyqtSlot(object)
     def _on_preview_error(self, error: WorkerError) -> None:
         self.last_error = error
-        self.calibration_view.set_status("Video önizlemesi açılamadı: " + error.message, True)
-        self._set_state("error", "● Video önizlemesi açılamadı: " + error.message)
+        prefix = "Öneri başarısız. Seçim korundu. " if self._suggestion_job else "Video önizlemesi açılamadı: "
+        self.calibration_view.set_status(prefix + error.message, True)
+        self._set_state("error", "● " + prefix + error.message)
         self.footerStatus.setToolTip(error.details)
 
     @pyqtSlot(str)
     def _on_preview_finished(self, outcome: str) -> None:
-        if outcome != "error" and self._state != "error":
+        job, self._suggestion_job = self._suggestion_job, None
+        if job is not None:
+            self._suggestion_timer.stop()
+            view = self.calibration_view
+            view.set_suggesting(False)
+            if outcome == "error":
+                self._refresh_controls()
+            elif (outcome == "completed" and self._state == "preview_loading"
+                  and job.path == self._video_path == view.video_path
+                  and job.result is not None and self._can_calibrate()):
+                self._set_state("idle", "● Geometri değerlendirmesi tamamlandı.")
+                view.show_suggestion(job.result)
+            else:
+                self._set_state("idle", "● Öneri uygulanmadı.")
+                view.set_status("Öneri uygulanmadı. Mevcut seçim korundu.")
+        elif outcome != "error" and self._state != "error":
             message = "İlk kare hazır; referans noktalarını seçin." if self.calibration_view.has_frame else "Önizleme durduruldu."
             self.calibration_view.set_status(message)
             self._set_state("idle", "● " + message)
@@ -363,6 +410,8 @@ class MainWindow(QMainWindow):
     @pyqtSlot()
     def stop_processing(self) -> None:
         if self.session.is_running or self.preview_session.is_running:
+            if self._suggestion_job is not None:
+                self.calibration_view.cancelButton.setEnabled(False)
             self.session.stop()
             self.preview_session.stop()
             self._set_state("stopping", "● Durduruluyor · Devam eden işlemin tamamlanması bekleniyor…")

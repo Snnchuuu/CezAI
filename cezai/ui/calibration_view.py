@@ -12,16 +12,19 @@ from cezai.core.observers import ViolationSubject
 from cezai.core.pipeline import FrameResult
 from cezai.ui.calibration import CalibrationData, image_rect, viewport_to_pixel
 from cezai.ui.radar_view import bgr_to_qimage
+from cezai.vision.auto_calibration import suggest_calibration
 from cezai.vision.video_reader import VideoReader
 
 
 class CalibrationCanvas(QWidget):
     point_selected = pyqtSignal(float, float)
+    point_moved = pyqtSignal(int, float, float)
     outside_clicked = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(400, 280)
+        self.setMinimumSize(360, 200)
+        self._drag = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.image = None
         self.points = ()
@@ -42,6 +45,13 @@ class CalibrationCanvas(QWidget):
         if len(polygon) == 4:
             painter.setBrush(QColor(50, 138, 245, 65))
             painter.drawPolygon(polygon)
+            for index, label in enumerate(("Genişlik", "Uzunluk")):
+                mid = (polygon[index] + polygon[index + 1]) / 2
+                rect = QRectF(max(0, min(mid.x() - 38, self.width() - 76)),
+                              max(0, min(mid.y() - 12, self.height() - 24)), 76, 24)
+                painter.fillRect(rect, QColor("#14233b"))
+                painter.setPen(QColor("#e1efff"))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
         elif len(polygon) > 1:
             painter.drawPolyline(polygon)
         for number, point in enumerate(polygon, 1):
@@ -55,12 +65,30 @@ class CalibrationCanvas(QWidget):
     def mousePressEvent(self, event) -> None:
         if self.image is None or not self.isEnabled() or event.button() != Qt.MouseButton.LeftButton:
             return
+        self._drag = None
+        left, top, w, h = image_rect(self.width(), self.height(), self.image.width(), self.image.height())
+        for idx, (x, y) in enumerate(self.points):
+            pos = QPointF(left + x * w / self.image.width(), top + y * h / self.image.height())
+            if (pos - event.position()).manhattanLength() <= 14:
+                self._drag = idx
+                return
         point = viewport_to_pixel(event.position().x(), event.position().y(), self.width(), self.height(),
                                   self.image.width(), self.image.height())
         if point is None:
             self.outside_clicked.emit()
         else:
             self.point_selected.emit(*point)
+
+    def mouseMoveEvent(self, event):
+        if self._drag is None or self.image is None or not event.buttons() & Qt.MouseButton.LeftButton:
+            return
+        p = viewport_to_pixel(event.position().x(), event.position().y(), self.width(), self.height(),
+                              self.image.width(), self.image.height())
+        if p is not None:
+            self.point_moved.emit(self._drag, *p)
+
+    def mouseReleaseEvent(self, event):
+        self._drag = None
 
 
 class CalibrationView(QWidget):
@@ -77,6 +105,15 @@ class CalibrationView(QWidget):
         self.canvas = CalibrationCanvas(self)
         self.imageLayout.addWidget(self.canvas)
         self.calibrationLayout.setStretchFactor(self.imageContainer, 1)
+        self.canvas.point_moved.connect(self.move_point)
+        self.pointIndex.currentIndexChanged.connect(self._sync_coordinates)
+        self.suggestProgress.setStyleSheet(
+            "QProgressBar { background: #101d30; color: #edf5ff; border: 1px solid #30435e;"
+            " border-radius: 5px; text-align: center; min-height: 22px; }"
+            "QProgressBar::chunk { background: #23599b; border-radius: 4px; }")
+        self.editButton.clicked.connect(self._edit_point)
+        self.set_suggesting(False)
+        self._manual_geometry()
         self.canvas.point_selected.connect(self.add_point)
         self.canvas.outside_clicked.connect(lambda: self.set_status("Görüntü dışındaki boş alana nokta seçilemez.", True))
         self.undoButton.clicked.connect(self.undo)
@@ -86,10 +123,65 @@ class CalibrationView(QWidget):
         self.lengthInput.valueChanged.connect(self._measure_changed)
         locale = QLocale("tr_TR")
         locale.setNumberOptions(QLocale.NumberOption.RejectGroupSeparator | QLocale.NumberOption.OmitGroupSeparator)
-        for spin in (self.widthInput, self.lengthInput):
+        for spin in (self.widthInput, self.lengthInput, self.pointX, self.pointY):
             spin.setLocale(locale)
             spin.setGroupSeparatorShown(False)
         self._refresh()
+
+    def set_suggesting(self, active):
+        self.suggestProgress.setVisible(active)
+        self.cancelButton.setVisible(active)
+        self.cancelButton.setEnabled(active)
+        if active:
+            self.suggestProgress.setRange(0, 0)
+
+    def _manual_geometry(self):
+        self.geometryLabel.setText("Geometri güveni: Manuel seçim · Otomatik değerlendirme yok.")
+
+    def show_suggestion(self, result):
+        if not self._editable() or not self.has_frame:
+            return
+        if not result.points:
+            self.set_status(f"Geometri güveni: {result.confidence} · {result.reason} Seçim korundu.", True)
+            return
+        self._invalidate()
+        self.canvas.points = result.points
+        self.pointIndex.setCurrentIndex(0)
+        self.widthInput.setValue(0)
+        self.lengthInput.setValue(0)
+        self.geometryLabel.setText(f"Geometri güveni: {result.confidence} · {result.reason}")
+        self.set_status("Öneri uygulanmadı. Noktaları kontrol edin ve gerçek ölçüleri girin.")
+        self._refresh()
+
+    def _sync_coordinates(self):
+        index = self.pointIndex.currentIndex()
+        if not self.has_frame or not 0 <= index < len(self.canvas.points):
+            return
+        x, y = self.canvas.points[index]
+        for spin, value, limit in ((self.pointX, x, self.canvas.image.width()),
+                                   (self.pointY, y, self.canvas.image.height())):
+            spin.setMaximum(limit - .0001)
+            spin.setValue(value)
+
+    def _edit_point(self):
+        self.move_point(self.pointIndex.currentIndex(), self.pointX.value(), self.pointY.value())
+
+    def move_point(self, index, x, y):
+        points = self.canvas.points
+        if not self._editable() or not self.has_frame or not 0 <= index < len(points):
+            return
+        if not (0 <= x < self.canvas.image.width() and 0 <= y < self.canvas.image.height()):
+            return
+        if (x, y) in points:
+            self._sync_coordinates()
+            self.set_status("Nokta değişmedi veya başka bir noktayla çakışıyor.", True)
+            return
+        self.canvas.points = points[:index] + ((x, y),) + points[index + 1:]
+        self.pointIndex.setCurrentIndex(index)
+        self._manual_geometry()
+        self._invalidate()
+        self._refresh()
+        self.set_status("Nokta değişti. Ölçüleri yeniden kontrol edin.")
 
     @property
     def has_frame(self) -> bool:
@@ -103,6 +195,7 @@ class CalibrationView(QWidget):
         self.video_path = str(Path(path).resolve()) if path else None
         self.canvas.image = None
         self.canvas.points = ()
+        self._manual_geometry()
         self.widthInput.blockSignals(True)
         self.lengthInput.blockSignals(True)
         self.widthInput.setValue(0)
@@ -120,12 +213,14 @@ class CalibrationView(QWidget):
             return  # Never apply a late preview from another video.
         self.canvas.image = bgr_to_qimage(frame)
         self.canvas.points = ()
+        self._manual_geometry()
         self._invalidate()
         self._refresh()
 
     def set_locked(self, locked: bool) -> None:
-        self._locked = locked
-        self._refresh()
+        if self._locked != locked:
+            self._locked = locked
+            self._refresh()
 
     def set_status(self, message: str, error: bool = False) -> None:
         self.calibrationStatus.setText(message)
@@ -141,6 +236,18 @@ class CalibrationView(QWidget):
     def _refresh(self) -> None:
         editable = self._editable() and self.has_frame
         self.canvas.setEnabled(editable)
+        self.suggestButton.setEnabled(editable)
+        for control in (self.pointIndex, self.pointX, self.pointY, self.editButton):
+            control.setEnabled(editable and bool(self.canvas.points))
+        count = len(self.canvas.points)
+        if self.pointIndex.count() != count:
+            self.pointIndex.clear()
+            self.pointIndex.addItems([f"Nokta {i+1}" for i in range(count)])
+            self.pointIndex.setCurrentIndex(count - 1)
+        self._sync_coordinates()
+        entered = self.widthInput.value() > 0 and self.lengthInput.value() > 0
+        self.scaleLabel.setText("Fiziksel ölçek: Manuel · Doğrulanmadı" if entered else
+                                "Fiziksel ölçek: Belirlenemedi")
         self.widthInput.setReadOnly(not editable)
         self.lengthInput.setReadOnly(not editable)
         self.undoButton.setEnabled(editable and bool(self.canvas.points))
@@ -148,7 +255,6 @@ class CalibrationView(QWidget):
         self.applyButton.setEnabled(editable and len(self.canvas.points) == 4
                                     and self.widthInput.value() > 0 and self.lengthInput.value() > 0)
         corners = ("üst/uzak sol", "üst/uzak sağ", "alt/yakın sağ", "alt/yakın sol")
-        count = len(self.canvas.points)
         self.pointInstruction.setText(
             f"{count + 1}. noktayı seçin: {corners[count]}" if count < 4 and self.has_frame else
             "Dört nokta seçildi. Ölçüleri kontrol edip kalibrasyonu uygulayın." if count == 4 else
@@ -166,6 +272,7 @@ class CalibrationView(QWidget):
         if (x, y) in self.canvas.points:
             self.set_status("Aynı nokta tekrar seçilemez.", True)
             return
+        self._manual_geometry()
         self.canvas.points += ((x, y),)
         self._invalidate()
         self.set_status("Noktalar değişti; kalibrasyon henüz uygulanmadı.")
@@ -174,6 +281,7 @@ class CalibrationView(QWidget):
     @pyqtSlot()
     def undo(self) -> None:
         if self._editable() and self.canvas.points:
+            self._manual_geometry()
             self.canvas.points = self.canvas.points[:-1]
             self._invalidate()
             self.set_status("Son nokta geri alındı; kalibrasyon uygulanmadı.")
@@ -182,6 +290,7 @@ class CalibrationView(QWidget):
     @pyqtSlot()
     def clear_points(self) -> None:
         if self._editable():
+            self._manual_geometry()
             self.canvas.points = ()
             self._invalidate()
             self.set_status("Noktalar temizlendi; kalibrasyon uygulanmadı.")
@@ -218,13 +327,23 @@ class CalibrationView(QWidget):
 
 
 class FirstFramePipeline:
-    """Reuse VideoSession for bounded, background decoding; no model or DB."""
+    """Preview session adapter. Suggestions are read only after the worker joins."""
 
-    def __init__(self, path: str, reader_factory=VideoReader) -> None:
+    def __init__(self, path: str, reader_factory=VideoReader, *, weights=None) -> None:
+        self.weights = weights
+        self.result = None
+        self.progress = (0, 0)
         self.path, self.reader_factory = path, reader_factory
         self.subject = ViolationSubject()
 
+    def _progress(self, done, total):
+        self.progress = (done, total)
+
     def run(self, *, should_stop):
+        if self.weights is not None:
+            self.result = suggest_calibration(self.path, self.weights, should_stop=should_stop,
+                                              progress=self._progress, reader_factory=self.reader_factory)
+            return
         reader = None
         primary = None
         try:

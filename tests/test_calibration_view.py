@@ -273,3 +273,81 @@ def test_preview_decode_error_releases_reader_and_restores_controls(tmp_path, mo
     assert "sentetik okuma hatası" in window.calibration_view.calibrationStatus.text()
     assert window.radar.selectButton.isEnabled()
     window.close()
+
+
+def test_numeric_drag_and_four_decimal_calibration(view):
+    points(view)
+    view.pointIndex.setCurrentIndex(0)
+    view.pointX.setValue(13.125)
+    view.pointY.setValue(12.25)
+    view.editButton.click()
+    assert view.canvas.points[0] == (13.125, 12.25)
+    view.widthInput.setValue(3.6576)
+    view.lengthInput.setValue(4.2418)
+    view.applyButton.click()
+    assert (view.data.target_width_m, view.data.target_length_m) == (3.6576, 4.2418)
+    canvas = view.canvas
+    x, y, w, h = image_rect(canvas.width(), canvas.height(), 200, 100)
+    start = QPoint(round(x + w * 13.125 / 200), round(y + h * 12.25 / 100))
+    end = QPoint(round(x + w * .15), round(y + h * .2))
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(canvas, end)
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+    assert canvas.points[0] == pytest.approx((30, 20), abs=.5)
+    assert view.data is None
+
+
+@pytest.mark.parametrize("mode", ["success", "insufficient", "cancel", "obsolete", "error"])
+def test_suggestion_session(mode, monkeypatch, tmp_path):
+    from cezai.vision.auto_calibration import CalibrationSuggestion
+
+    started, resume = Event(), Event()
+    threads = []
+    proposal = ((20, 10), (170, 10), (180, 90), (10, 90))
+
+    def suggest(path, weights, *, should_stop, progress, reader_factory):
+        threads.append(get_ident())
+        progress(5, 30)
+        started.set()
+        assert resume.wait(4)
+        if mode == "error":
+            raise ValueError("sample failure")
+        if mode == "insufficient":
+            return CalibrationSuggestion(reason="İz bulunamadı")
+        return CalibrationSuggestion(proposal, "Orta", "İki kenar")
+
+    monkeypatch.setattr("cezai.ui.calibration_view.suggest_calibration", suggest)
+    window = MainWindow(identity=UserIdentity(1, "user", "admin"))
+    try:
+        path = window._video_path = str(tmp_path / "road.mp4")
+        view = window.calibration_view
+        view.set_video(path)
+        view.set_frame(path, np.zeros((100, 200, 3), np.uint8))
+        points(view)
+        view.widthInput.setValue(4)
+        view.lengthInput.setValue(9)
+        view.apply()
+        old = view.data
+        view.suggestButton.click()
+        wait_for(started.is_set)
+        assert threads[0] != get_ident() and not view.canvas.isEnabled()
+        wait_for(lambda: view.suggestProgress.value() == 5)
+        if mode == "cancel":
+            view.cancelButton.click()
+        if mode == "obsolete":
+            window._video_path = str(tmp_path / "other.mp4")
+        resume.set()
+        wait_for(lambda: not window.preview_session.is_running)
+        assert view.suggestButton.isEnabled() and view.cancelButton.isHidden()
+        if mode == "success":
+            assert view.canvas.points == proposal and window.calibration_data is None
+            assert not view.applyButton.isEnabled()
+            assert "Orta" in view.geometryLabel.text() and "İki kenar" in view.geometryLabel.text()
+            assert view.widthInput.value() == view.lengthInput.value() == 0
+        else:
+            assert view.canvas.points == old.source_points and view.data is old
+            assert view.widthInput.value() == 4 and view.lengthInput.value() == 9
+    finally:
+        resume.set()
+        wait_for(lambda: not window.preview_session.is_running)
+        window.close()
