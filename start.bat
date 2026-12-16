@@ -4,7 +4,6 @@ cd /d "%~dp0"
 
 title CezAI
 set "PYTHONUTF8=1"
-set "DISABLE_MODEL_SOURCE_CHECK=True"
 
 echo ========================================
 echo              CezAI
@@ -16,8 +15,6 @@ if not exist ".venv\Scripts\python.exe" goto setup
 if not exist ".venv\.cezai_setup_complete" goto setup
 if not exist "models\yolov8n.pt" goto setup
 if not exist "models\plate_best.pt" goto setup
-if not exist "%LOCALAPPDATA%\CezAI-OCR\CPU\venv\Scripts\python.exe" goto setup
-if not exist "%LOCALAPPDATA%\CezAI-OCR\CPU\latin-model\inference.pdiparams" goto setup
 if not exist "%USERPROFILE%\.EasyOCR\model\craft_mlt_25k.pth" goto setup
 if not exist "%USERPROFILE%\.EasyOCR\model\english_g2.pth" goto setup
 

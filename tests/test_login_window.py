@@ -155,7 +155,9 @@ def test_logout_waits_for_video_thread_and_revokes_access_immediately():
                 time.sleep(.001)
             if False:
                 yield
-    window = MainWindow(identity=UserIdentity(1, "owner", "admin"), demo_factory=SlowPipeline)
+    window = MainWindow(identity=UserIdentity(1, "owner", "admin"), analysis_factory=lambda path: SlowPipeline())
+    window._video_path = "test.mp4"
+    window.calibration_data = object()
     window.show()
     logged_out = []
     window.logout_requested.connect(lambda: logged_out.append(True))

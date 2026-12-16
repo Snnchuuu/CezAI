@@ -196,7 +196,9 @@ def test_pipeline_keeps_pre_entry_reading_advantage_until_safe_gate_is_proven():
 def test_radar_session_opts_in_without_resizing_calibration_session(monkeypatch):
     from cezai.ui.main_window import MainWindow
     from cezai.ui.auth import UserIdentity
-    window=MainWindow(identity=UserIdentity(1,"test_view","admin"))
+    window = MainWindow(identity=UserIdentity(1, "test_view", "admin"), analysis_factory=lambda path: FakePipeline())
+    window._video_path = "test.mp4"
+    window.calibration_data = object()
     calls=[]
     monkeypatch.setattr(window.session,"start",lambda factory,**kw:calls.append(kw))
     try:
@@ -223,7 +225,9 @@ def test_logout_stops_opt_in_radar_worker_before_closing():
     pipeline = FakePipeline(count=50, block=Event())
     pipeline.frame = np.zeros((2160, 3840, 3), np.uint8)
     window = MainWindow(identity=UserIdentity(1, "test_view", "admin"),
-                        demo_factory=lambda: pipeline)
+                        analysis_factory=lambda path: pipeline)
+    window._video_path = "test.mp4"
+    window.calibration_data = object()
     window.show()
     try:
         window.start_processing()

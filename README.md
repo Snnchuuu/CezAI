@@ -1,4 +1,4 @@
-# CezAI
+# CezAI Simplified
 
 Python 3.12 / PyQt6 ile kayıtlı trafik videolarında araç takibi, kalibrasyon,
 tahmini hız, proje ceza politikası, ihlal arşivi ve PDF/Excel gösterimi sunan
@@ -13,28 +13,25 @@ Gereksinimler:
 - İlk kurulum için internet bağlantısı
 - Yeterli boş disk alanı
 
-Projeyi indirdikten sonra start.bat dosyasına çift tıklayın.
+Temiz bir proje klasöründe `start.bat` dosyasına çift tıklayın. İlk açılışta
+tek bir `.venv` ortamı oluşturulur. Kurulum bağımlılıkları yükler, araç YOLO
+ağırlığını ve EasyOCR modellerini hazırlar. Ekip plaka modeli projeyle gelir.
+Plaka okuma için yalnız EasyOCR kullanılır. Motor veya profil seçimi gerekmez.
 
-İlk açılışta gerekli Python ortamları, kütüphaneler,
-YOLO, EasyOCR ve PaddleOCR modelleri otomatik hazırlanır.
+Mevcut bir çalışma klasöründe deneme yapacaksanız önce aşağıdaki izole
+veritabanı ve kanıt yollarını ayarlayın. Eski sürümün veritabanını kullanmayın.
 
 Uyumlu NVIDIA sürücüsü varsa CUDA, aksi durumda CPU
 sürümü tercih edilir.
 
-Sonraki açılışlarda kurulum adımları atlanır.
+Sonraki açılışlarda ortam ve gerekli modeller mevcutsa kurulum atlanır.
 
 Kurulum kontrollerini tekrarlamak için:
     .\start.bat --repair
 
-Onarım modu veritabanını silmez. Bozuk Paddle ortamını
-otomatik olarak silip yeniden oluşturmaz.
-
+Onarım modu kurulum kontrollerini tekrarlar ve veritabanını silmez.
 Ortak admin bilgileri ekip içinde ayrıca paylaşılır.
-EasyOCR varsayılandır. PaddleOCR arayüzden seçilebilir.
-
-Başlatıcı geliştirme bilgisayarında doğrulanmıştır.
-Başka bir temiz bilgisayarda kurulum ve tam çevrimdışı
-analiz henüz doğrulanmamıştır.
+Bu sürümün temiz makine kurulumu ve çevrimdışı analizi henüz doğrulanmadı.
 
 ## Alternatif manuel kurulum (Windows x64, Python 3.12)
 
@@ -55,24 +52,20 @@ NVIDIA GPU için CPU komutu yerine sürücü uyumluluğunu kontrol ederek:
 .\.venv\Scripts\python.exe -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
 ```
 
-İki PyTorch komutundan yalnız uygun olanını kullanın. Detector ve EasyOCR CUDA
-kullanılabilirliğini otomatik seçer; CPU-only PyTorch CPU yolunu seçer. Ayrı Paddle
-worker daima CPU'dur. Komutlar [resmî sürüm tablosuna](https://pytorch.org/get-started/previous-versions/#v2110)
-dayanır. requirements doğrudan bağımlılıkları doğrulanan sürümlere pinler; tam
-transitif hash kilidi değildir. Başka temiz makine kurulumu henüz doğrulanmadı.
-Geçici video indirme araçları ve Paddle zorunlu bağımlılık değildir.
+İki PyTorch komutundan yalnız uygun olanını kullanın. Araç tespiti ve EasyOCR,
+CUDA kullanılabiliyorsa GPU üzerinde çalışır. CPU paketiyle CPU kullanılır.
+[PyTorch sürüm tablosu](https://pytorch.org/get-started/previous-versions/#v2110)
+kurulum seçeneklerini listeler. `requirements.txt` doğrudan bağımlılıkların sürümlerini sabitler.
 
 ## Model ve video hazırlığı
 
 - `models/plate_best.pt` ekip plaka modelidir; Git **takip eder**. `*.pt` ignore
   kuralı mevcut dosyayı takipten çıkarmaz. Ağırlığı değiştirmeyin.
-- `models/yolov8n.pt` ayrıca hazırlanmalı; takip edilmez. Resmî
-  [Ultralytics YOLOv8](https://docs.ultralytics.com/models/yolov8/) ağırlığı için
-  kontrollü hazırlık adımında `python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"`
-  çalıştırıp indirilen dosyayı `models/` altına koyabilirsiniz. Uygulama eksik
-  ağırlığın analiz sırasında otomatik indirilmesine güvenmez.
+- `models/yolov8n.pt` Git ile dağıtılmaz. Başlatıcı eksikse indirir.
+  Manuel kurulumda [YOLOv8](https://docs.ultralytics.com/models/yolov8/) ağırlığını
+  bu konuma yerleştirin.
 - EasyOCR yerel `craft_mlt_25k.pth` ve `english_g2.pth` modellerini ister.
-  Ayrı hazırlık: `python -c "import easyocr; easyocr.Reader(['en'], gpu=False)"`.
+  Manuel hazırlık için `.\.venv\Scripts\python.exe -c "import easyocr; easyocr.Reader(['en'], gpu=False)"` kullanın.
   Kaynak [resmî EasyOCR](https://github.com/JaidedAI/EasyOCR) indirmesidir.
   Normal analiz indirmeyi kapatır. Varsayılan `%USERPROFILE%/.EasyOCR/model`;
   `EASYOCR_MODULE_PATH` cache üst dizinini değiştirebilir.
@@ -94,30 +87,36 @@ ekip içinde ayrı paylaşılır; açık parola depoda bulunmaz. Var olan hesapl
 parolaları açılışta değiştirilmez. Eski operator girişleri kapalıdır; yalnız admin
 aktiftir. Normal açılışta ilk admin oluşturma ekranı gerekmez.
 
-Tek ortak hesap yalnız **yerel üniversite demosuna** özeldir; üretim güvenliği,
+Tek ortak hesap yalnız **yerel üniversite projesine** özeldir; üretim güvenliği,
 kişiye özel audit veya internete açık kullanım uygunluğu iddia edilmez. Ayarlarda
 parola değişirse yeni DB'lerin başlangıç hash'i otomatik değişmez; ekip paylaşımı
 ayrıca yönetilmelidir. Mevcut DB'deki eski hesaplar başlangıçta otomatik silinmez.
 
-İzole kabul için uygulama açılmadan önce:
+İzole deneme için proje kökünde yeni bir PowerShell penceresi açın.
+Aşağıdaki komutlar her çalıştırmada farklı bir veri dizini seçer.
 
 ```powershell
-$env:CEZAI_DATABASE_URL = 'sqlite:///C:/CezAI-Test/acceptance.db'
-$env:CEZAI_EVIDENCE_ROOT = 'C:/CezAI-Test/evidence'
+$root = Join-Path $env:TEMP ("CezAI-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $root | Out-Null
+$env:CEZAI_DATABASE_URL = "sqlite:///" + (Join-Path $root "acceptance.db").Replace("\", "/")
+$env:CEZAI_EVIDENCE_ROOT = Join-Path $root "evidence"
+.\start.bat
 ```
 
-Üst dizini önceden oluşturun. Değişkenler yoksa `cezai.db` ve `evidence/`
-kullanılır; Git'e gönderilmez. Veri temizliği öncesi uygulamayı kapatıp yedek alın.
+Bu ayarlar ilgili PowerShell penceresinde geçerlidir. Normal açılışta
+`cezai.db` ve `evidence/` kullanılır. Eski kayıtlar otomatik dönüştürülmez.
 
 ## Kullanım
 
 1. Admin ile girin. Ayarlarda limitleri ve proje ceza kademelerini kontrol edip
    kaydedin; bunlar güncel yasal tarife iddiası değildir.
-2. Radar ekranında **Gerçek analiz** ve video seçin. Demo ayrı sentetik akıştır.
+2. Radar ekranında **Video seç** düğmesiyle dosyayı açın.
 3. Dört kalibrasyon noktasını sol üst, sağ üst, sağ alt, sol alt sırasıyla seçin.
    Gerçek ölçülmüş alan genişliği/uzunluğu olmadan fiziksel hız doğruluğunu kabul
    etmeyin. Video değişince kalibrasyon geçersiz olur.
-4. EasyOCR varsayılandır. Başlat/durdur QThread üzerinden yürür.
+4. Kalibrasyonu uygulayıp **Analizi başlat** düğmesine basın. Analiz ayrı bir
+   QThread üzerinde çalışır. İhlal anında yeterli oy almamış plakalar boş kalır.
+   Daha sonra okunan plakalar önceki ihlallere otomatik eklenmez.
 5. Gri alan dışı; sarı güncel geçerli ölçüm yok; yeşil sınıra uygun; turuncu limit
    aşımı fakat ceza eşiği altı; kırmızı mevcut Strategy'ye göre cezaya tabi durumdur.
    Plaka okumak rengi değiştirmez. Alan göster/gizle ve sadece alan içi seçenekleri
@@ -129,35 +128,20 @@ kullanılır; Git'e gönderilmez. Veri temizliği öncesi uygulamayı kapatıp y
 7. PDF tek kaydı, Excel filtreli bütün kayıtları aktarır; Excel'e 500 sınırı
    uygulanmaz. Raporlar eğitim/simülasyon çıktısıdır.
 
-## İsteğe bağlı PaddleOCR
-
-start.bat Paddle ortamını otomatik hazırlar. Manuel kurulumda Paddle olmadan EasyOCR ile uygulama açılır. Ayrı CPU ortamı ve hash doğrulamalı
-yerel Latin model için [worker kurulumu](tools/paddle_cpu/README.md) izlenmelidir;
-ana `.venv` içine Paddle kurmayın. Radar **OCR yolları…** penceresinde Python/model
-dizinini Kaydet ile seçin. Yollar `%LOCALAPPDATA%/CezAI/ocr.json` altında saklanır;
-motor tercihi saklanmaz. `CEZAI_OCR_CONFIG` alternatif JSON; `CEZAI_OCR_PYTHON`,
-`CEZAI_OCR_MODEL`, `CEZAI_OCR_CACHE` yol override değerleridir.
-
-Pilot erken okuma açık, küçük crop ve deneysel ön işleme kapalıdır. İki kareden oy
-alan sonuç **Aday · MANUEL** gösterilir. Analizi durdurduktan sonra kanıtı bağımsız
-okuyup doğrulayın. Belirsiz adayı zorlamayın. Pending pilot kaydı PDF/Excel'e kesin
-plaka gibi aktarılmaz. Otomatik ceza gönderimi yoktur. Eksik model/yol açık hata
-üretir; sessiz motor değiştirilmez.
-
 ## Mimari
 
 | Konum | Sorumluluk |
 |---|---|
-| `cezai/core/` | VehicleFactory, araçlar, VideoPipeline, PlateHistory, LatePlateLinker |
+| `cezai/core/` | VehicleFactory, araçlar, VideoPipeline, PlateHistory |
 | `cezai/penalty/` | PenaltyPolicy / HighwayPenaltyStrategy |
-| `cezai/vision/` | YOLO, ByteTrack, homografi, hız güncelliği, OCR Strategy/worker |
+| `cezai/vision/` | YOLO, ByteTrack, homografi, hız güncelliği, PlateReader ve EasyOCR |
 | `cezai/events/` | Observer / Qt köprüsü |
 | `cezai/ui/` | Designer .ui, servisler, login, radar, kalibrasyon, arşiv, raporlar |
 | `src/database/` | SQLAlchemy ORM/repository ve bcrypt; SQLite şeması |
 | `src/reports/` | fpdf2 / openpyxl üreticileri |
 | `tests/`, `tools/`, `docs/` | Regresyon, hazırlık araçları, teknik/FIX belgeleri |
 
-Factory araç sınıfını seçer; Strategy ceza politikasını ve OCR motorunu ayırır.
+Factory araç sınıfını seçer. Strategy ceza politikasını uygular.
 Observer kayıt ve UI bildirimini taşır. Pipeline kareleri sırayla işler, eski veya
 geçersiz hızı cezaya uygun saymaz. QThread/Signal-Slot UI'ı ayırır; sınırlı preview
 tamponu analiz karelerini atlamaz. Kanıt hedef araç vurgusunu korur. UI ROI ve
@@ -169,10 +153,9 @@ durumları yalnız bounded preview üzerinde çizer.
 .\.venv\Scripts\python.exe -B -m pytest -q
 ```
 
-İzole DB ve offscreen Qt testleri gerçek UI kabulünden ayrıdır. Son durum
-`docs/FINAL_RELEASE_REPORT.md` içindedir. Ana ortam CPU smoke testi temiz makine
-kurulumu yerine geçmez. Düşük çözünürlük, eksik model, OCR hatası ve ölçülmemiş
-fiziksel alan sınırlardır; genel plaka/hız doğruluk yüzdesi vaat edilmez.
+İzole DB ve offscreen Qt testleri, gerçek arayüz ve donanım doğrulamasından ayrıdır.
+`docs/` altındaki teknik raporlar önceki sürüme aittir. Düşük çözünürlük, eksik
+model, OCR hatası ve ölçülmemiş fiziksel alan sonuçları etkileyebilir.
 
 GitHub'a DB/yan dosyalar, video, kanıt, yerel ayar, parola, cache, venv, log ve
 yerel rapor çıktısı göndermeyin. Takip edilen plate_best.pt ve ekip tasarım

@@ -155,7 +155,6 @@ def test_selected_video_preview_uses_worker_and_invalidates_on_change(role, tmp_
         view.lengthInput.setValue(40)
         view.apply()
         assert window.calibration_data is not None
-        window.radar.modeCombo.setCurrentIndex(1)
         assert not window.radar.startButton.isEnabled()  # calibration alone isn't DB integration
         other = tmp_path / "other.mp4"
         other.touch()
@@ -225,7 +224,7 @@ def test_active_analysis_keeps_calibration_and_video_unchanged(monkeypatch):
                 time.sleep(.001)
             if False:
                 yield
-    window = MainWindow(identity=UserIdentity(1, "admin", "admin"), demo_factory=SlowPipeline)
+    window = MainWindow(identity=UserIdentity(1, "admin", "admin"), analysis_factory=lambda path: SlowPipeline())
     view = window.calibration_view
     window._video_path = "synthetic.mp4"
     view.set_video("synthetic.mp4")

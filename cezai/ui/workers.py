@@ -144,7 +144,7 @@ class VideoWorker(QObject):
                 for result in frames:
                     processed_frames += 1
                     if result.processed_frames == 0:
-                        # Demo/custom sources have no native timing; count actual yields,
+                        # Custom sources have no native timing; count actual yields,
                         # independently of previews dropped by the bounded transfer buffer.
                         result = replace(result, processed_frames=processed_frames,
                                          analysis_seconds=perf_counter() - analysis_started)
@@ -163,17 +163,6 @@ class VideoWorker(QObject):
             primary_error = error
             self.outcome = "error"
         finally:
-            # FIX-PLATE-10: also release a prepared OCR worker if bridge setup fails.
-            close_prepared = getattr(pipeline, 'close', None)
-            if close_prepared is not None:
-                try:
-                    close_prepared()
-                except BaseException as cleanup_error:
-                    if primary_error is not None:
-                        primary_error.add_note(f'Prepared analysis close also failed: {cleanup_error!r}')
-                    else:
-                        primary_error = cleanup_error
-                        self.outcome = 'error'
             if bridge is not None and pipeline is not None:
                 try:
                     pipeline.subject.detach(bridge)

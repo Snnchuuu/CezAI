@@ -37,7 +37,7 @@ Sertifikalı radar sistemi değildir.</string></property><property name="wordWra
 Kimlik doğrulama bekliyor</string></property><property name="alignment"><set>Qt::AlignRight|Qt::AlignVCenter</set></property></widget></item>
       </layout></item>
       <item><widget class="QStackedWidget" name="pages"/></item>
-      <item><widget class="QLabel" name="footerStatus"><property name="text"><string>● Hazır · Kontrollü demo modu</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+      <item><widget class="QLabel" name="footerStatus"><property name="text"><string>● Hazır · Video seçin</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
      </layout>
     </widget></item>
    </layout>

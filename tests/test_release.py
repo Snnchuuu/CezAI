@@ -103,8 +103,6 @@ def archive_release(management_db,tmp_path):
             db.add(ViolationORM(vehicle_id=vehicle.id,speed=99,speed_limit=90,fine_amount=1506,
                 penalty_points=10,evidence_image_path=path))
         db.flush()
-        for n in range(1,5): SettingsRepository(db).set_setting('ocr.review.record.'+str(n),'{}',commit=False)
-        SettingsRepository(db).set_setting('ocr.pilot.video.'+str(video.id),'manual',commit=False)
         SettingsRepository(db).set_setting('keep.settings','preserved',commit=False)
         db.commit()
     return SimpleNamespace(auth=auth,sessions=sessions,owner=owner,root=root,outside=outside,
@@ -125,7 +123,6 @@ def test_single_multiple_clear_archive_preserve_shared_evidence_settings_and_use
         assert db.query(UserORM).count()==1
         settings={x.setting_key:x.setting_value for x in db.query(SystemSettingsORM)}
         assert settings['keep.settings']=='preserved'
-        assert not any(k.startswith('ocr.') for k in settings)
     assert f.service.delete(f.owner,all_records=True,confirmed=True)['deleted']==0
 
 
@@ -138,7 +135,7 @@ def test_delete_commit_failure_preserves_rows_files_and_metadata(archive_release
     with pytest.raises(AuthStorageError):f.service.delete(f.owner,[3],confirmed=True)
     with f.sessions() as db:
         assert db.query(ViolationORM).count()==4
-        assert SettingsRepository(db).get_setting('ocr.review.record.3')=='{}'
+        assert SettingsRepository(db).get_setting('keep.settings') == 'preserved'
     assert (f.root/'unique.jpg').exists()
 
 
@@ -222,12 +219,12 @@ def test_real_pipeline_status_uses_saved_policy_and_keeps_stale_yellow(real_anal
     assert vehicle_status(replace(old,measurement=SpeedMeasurement(115,False,False,'invalid')))[0]=='#EAB308'
 
 
-def test_running_radar_keeps_visual_toggles_but_locks_ocr_profile(management_db):
+def test_running_radar_keeps_visual_toggles_without_mode_selection(management_db):
     from cezai.ui.main_window import MainWindow
     auth,_,_,owner=management_db
     window=MainWindow(identity=owner,auth_service=auth)
-    window.radar.modeCombo.setCurrentIndex(1)
     window._state='running';window._refresh_controls()
     assert window.radar.onlyROI.isEnabled() and window.radar.showROI.isEnabled()
-    assert not window.radar.ocrCombo.isEnabled() and not window.radar.ocrPathsButton.isEnabled()
+    assert not hasattr(window.radar, 'modeCombo')
+    assert not hasattr(window.radar, 'ocrCombo') and not hasattr(window.radar, 'ocrPathsButton')
     window._state='idle';window.close()

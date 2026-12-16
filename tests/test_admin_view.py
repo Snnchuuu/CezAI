@@ -172,7 +172,9 @@ def test_real_video_session_blocks_settings_at_ui_and_service(management_db):
                 time.sleep(.001)
             if False:
                 yield
-    window = MainWindow(identity=owner, auth_service=auth, demo_factory=SlowPipeline)
+    window = MainWindow(identity=owner, auth_service=auth, analysis_factory=lambda path: SlowPipeline())
+    window._video_path = "test.mp4"
+    window.calibration_data = object()
     try:
         window.start_processing()
         assert entered.wait(2)

@@ -1,5 +1,0 @@
-{
-  "worker_python": "../external-ocr/venv/Scripts/python.exe",
-  "model_directory": "../external-ocr/latin-model",
-  "cache_directory": "../external-ocr/cache"
-}

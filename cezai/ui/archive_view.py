@@ -7,7 +7,6 @@ from PyQt6 import uic
 from PyQt6.QtCore import QCoreApplication, QDateTime, QEvent, QThread, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QSizePolicy, QVBoxLayout, QWidget, QPushButton, QInputDialog, QMessageBox, QHBoxLayout, QAbstractItemView
-from cezai.ui.plate_review import PlateReviewService
 
 from cezai.ui.auth import AuthStorageError, SessionExpiredError
 from cezai.ui.radar_view import RadarView
@@ -71,9 +70,6 @@ class ArchiveView(QWidget):
         self._thread = None
         self._generation = 0
         self._rows = ()
-        self.verifyPlateButton = QPushButton('Seçili aday plakayı kanıttan manuel doğrula')
-        self.archiveLayout.addWidget(self.verifyPlateButton)
-        self.verifyPlateButton.clicked.connect(self.verify_plate)
         delete_row = QHBoxLayout()
         self.deleteSelected = QPushButton('Seçilileri sil')
         self.clearArchive = QPushButton('Tüm arşivi temizle')
@@ -217,45 +213,13 @@ class ArchiveView(QWidget):
                     value.timestamp.strftime("%d.%m.%Y %H:%M:%S"),
                     f"#{value.video_id} · {Path(value.video_filename).name}",
                     names.get(value.vehicle_type, value.vehicle_type), value.track_id,
-                    value.license_plate or (f'Aday: {value.plate_candidate} · MANUEL BEKLİYOR'
-                        if value.plate_candidate else 'Manuel bekliyor' if value.plate_review_status == 'manual_pending'
-                        else "Okunamadı"), self._number(value.speed), self._number(value.speed_limit),
+                    value.license_plate or "Okunamadı", self._number(value.speed), self._number(value.speed_limit),
                     self._number(value.fine_amount, True), value.penalty_points,
                 ))
             self.archiveStatus.setText(f"{len(self._rows)} kayıt yüklendi (en fazla 500). Bu ekran veritabanındaki kayıtları gösterir.")
             self.archiveStatus.setStyleSheet("color: #80d6b6;")
         thread.deleteLater()
         self.busy_changed.emit(False)
-
-    def verify_plate(self):
-        if self.busy or self.service is None:
-            return
-        index = self.archiveTable.currentRow()
-        if not 0 <= index < len(self._rows):
-            return
-        row = self._rows[index]
-        if row.plate_review_status != 'manual_pending' or not row.plate_candidate:
-            self.archiveStatus.setText('Bu kayıtta doğrulanacak aday yok.')
-            return
-        value, accepted = QInputDialog.getText(self, 'Bağımsız plaka kontrolü',
-            'Kanıtı büyüterek okuyun. Güvenilir okunamıyorsa iptal edin.\nOkuduğunuz plakayı boşluklarıyla yazın:')
-        if not accepted:
-            return
-        if QMessageBox.question(self, 'Manuel doğrulama',
-                'Plakayı kanıt görüntüsünden bağımsız ve güvenilir olarak okuduğunuzu onaylıyor musunuz?',
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            linked = PlateReviewService(self.service.auth).approve(self._identity(), row.record_id,
-                value.strip().upper(), evidence_checked=True)
-            if not linked:
-                raise ValueError('Kayıt kimliği/alanları eşleşmedi; bağlantı yapılmadı.')
-            self.reload()
-        except Exception as error:
-            self.archiveStatus.setText(str(error))
-            if isinstance(error, SessionExpiredError):
-                self.session_invalidated.emit(str(error))
 
     @pyqtSlot()
     def shutdown(self):

@@ -81,10 +81,6 @@ Write-Host "[CezAI] Checking EasyOCR models..."
 & $python -c "import easyocr; easyocr.Reader(['en'], gpu=False, download_enabled=True)"
 Assert-Success "EasyOCR preparation failed."
 
-Write-Host "[CezAI] Preparing PaddleOCR..."
-
-& "$PSScriptRoot\paddle_cpu\setup_paddle.ps1" -Python $python
-
 Write-Host "[CezAI] Checking main application..."
 
 & $python -c "import torch,cv2,easyocr,ultralytics,sqlalchemy,bcrypt,fpdf,openpyxl; from PyQt6.QtWidgets import QApplication; from ultralytics import YOLO; YOLO('models/yolov8n.pt'); YOLO('models/plate_best.pt'); print('CUDA available:', torch.cuda.is_available())"

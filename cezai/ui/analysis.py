@@ -19,10 +19,6 @@ from cezai.vision.plate_reader import PlateReader
 from cezai.vision.tracker import VehicleTracker
 from cezai.vision.video_reader import VideoReader
 from src.database.repository import SqlAlchemyViolationRepository, VideoRepository
-from src.database.repository import SettingsRepository
-from cezai.ui.ocr_config import OCRConfiguration
-from cezai.ui.plate_review import PlateReviewService, VIDEO_KEY
-from cezai.vision.ocr_strategies import PaddleOCRStrategy
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -39,13 +35,12 @@ class ModelResources:
         for name in ("vehicle_weights", "plate_weights", "ocr_directory"):
             object.__setattr__(self, name, Path(getattr(self, name)).expanduser().resolve())
 
-    def check(self, ocr_backend='easy') -> None:
+    def check(self) -> None:
         missing = [f"Python modülü: {name}" for name in
                    ("ultralytics", "torch", "torchvision", "easyocr", "cv2", "numpy", "lap", "scipy")
                    if importlib.util.find_spec(name) is None]
-        paths = [self.vehicle_weights, self.plate_weights]
-        if ocr_backend == 'easy':
-            paths += [self.ocr_directory / "craft_mlt_25k.pth", self.ocr_directory / "english_g2.pth"]
+        paths = [self.vehicle_weights, self.plate_weights,
+                 self.ocr_directory / "craft_mlt_25k.pth", self.ocr_directory / "english_g2.pth"]
         for path in paths:
             if not Path(path).is_file() or Path(path).stat().st_size == 0:
                 missing.append(str(path))
@@ -117,15 +112,9 @@ class EvidenceStore:
 class AnalysisRun:
     """Lifecycle composition only; all detection/speed logic stays in pipeline."""
 
-    def __init__(self, pipeline, auth, identity, evidence, plates=None) -> None:
+    def __init__(self, pipeline, auth, identity, evidence) -> None:
         self.pipeline, self.auth, self.identity, self.evidence = pipeline, auth, identity, evidence
         self.subject = pipeline.subject
-        self._plates = plates
-
-    def close(self):
-        # FIX-PLATE-10: prepared workers are owned even before iteration starts.
-        if isinstance(self._plates, PlateReader):
-            self._plates.close()
 
     def run(self, *, should_stop):
         primary = None
@@ -179,8 +168,7 @@ class RealAnalysisService:
         session.execute(text("BEGIN IMMEDIATE"))
         self.auth.validate_in_session(session, identity, "radar")
 
-    def prepare(self, identity, video_path: str, calibration: CalibrationData, *,
-                ocr_configuration: OCRConfiguration | None = None) -> AnalysisRun:
+    def prepare(self, identity, video_path: str, calibration: CalibrationData) -> AnalysisRun:
         """Called by VideoWorker's factory, never by the GUI event handler."""
         self.auth.validate_session(identity, "radar")
         path = Path(video_path).resolve()
@@ -190,12 +178,7 @@ class RealAnalysisService:
             raise ValueError("Kalibrasyon seçilen video ile eşleşmiyor.")
         transformer = calibration.to_transformer()
         configuration = AdminService(self.auth).load_configuration(identity, require_saved=True)
-        ocr = ocr_configuration or OCRConfiguration()
-        ocr.validate()
-        if ocr.manual_review:
-            self.resources.check(ocr_backend='paddle-pilot')
-        else:
-            self.resources.check()
+        self.resources.check()
         # Verify current metadata before persisting a new analysis attempt.
         reader = self.reader_factory(str(path))
         try:
@@ -213,35 +196,17 @@ class RealAnalysisService:
         # Fresh model/tracker and OCR per run. Absolute existing paths prevent downloads.
         tracker = self.tracker_factory() if self.tracker_factory else VehicleTracker(
             detector=VehicleDetector(str(self.resources.vehicle_weights)))
-        backend, plates = None, None
-        try:
-            if self.plate_reader_factory:
-                plates = self.plate_reader_factory()
-            else:
-                if ocr.manual_review:
-                    backend = PaddleOCRStrategy(worker_python=ocr.worker_python,
-                        model_directory=ocr.model_directory, cache_directory=ocr.cache_directory or None,
-                        preprocessing='raw')
-                # FIX-PLATE-08: pilot only; small crops and adaptive preprocessing stay off.
-                plates = PlateReader(model_path=str(self.resources.plate_weights),
-                    ocr_model_directory=str(self.resources.ocr_directory), download_enabled=False,
-                    ocr_strategy=backend, departing_confirmation=ocr.manual_review,
-                    small_plate_reads_per_track=0)
-            with self.auth.session_scope() as session:
-                self._authorize_write(session, identity)
-                video = VideoRepository(session).create_video(str(path), commit=False)
-                video_id = video.id
-                if ocr.manual_review:
-                    SettingsRepository(session).set_setting(VIDEO_KEY + str(video_id), 'manual', commit=False)
-                session.commit()
-        except BaseException as error:
-            cleanup = plates.close if isinstance(plates, PlateReader) else backend.close if backend else None
-            if cleanup:
-                try:
-                    cleanup()
-                except BaseException as failure:
-                    error.add_note(f'OCR preparation cleanup failed: {failure!r}')
-            raise
+        if self.plate_reader_factory:
+            plates = self.plate_reader_factory()
+        else:
+            plates = PlateReader(model_path=str(self.resources.plate_weights),
+                                 ocr_model_directory=str(self.resources.ocr_directory),
+                                 download_enabled=False)
+        with self.auth.session_scope() as session:
+            self._authorize_write(session, identity)
+            video = VideoRepository(session).create_video(str(path), commit=False)
+            video_id = video.id
+            session.commit()
         subject = ViolationSubject()
         subject.attach(DatabaseLoggingObserver(self.auth.create_session,
                        lambda session: self._authorize_write(session, identity)))
@@ -249,20 +214,9 @@ class RealAnalysisService:
         options = configuration.pipeline_options()
         if self.measurement_factory is not None:
             options["measurement_factory"] = self.measurement_factory
-        if ocr.manual_review:
-            reviews = PlateReviewService(self.auth)
-            options.update(manual_plate_review=True,
-                late_plate_linker=lambda original, candidate: reviews.propose(identity, original, candidate))
-        try:
-            pipeline = VideoPipeline(str(path), video_id=video_id, view_transformer=transformer,
-                                     subject=subject, evidence_writer=evidence, reader_factory=self.reader_factory,
-                                     tracker_factory=lambda: tracker, plate_reader_factory=lambda: plates,
-                                     annotate_frames=False, require_confirmed_plate=True, **options)
-        except BaseException as error:
-            if isinstance(plates, PlateReader):
-                try:
-                    plates.close()
-                except BaseException as cleanup:
-                    error.add_note(f'OCR pipeline construction cleanup failed: {cleanup!r}')
-            raise
-        return AnalysisRun(pipeline, self.auth, identity, evidence, plates)
+        pipeline = VideoPipeline(
+            str(path), video_id=video_id, view_transformer=transformer,
+            subject=subject, evidence_writer=evidence, reader_factory=self.reader_factory,
+            tracker_factory=lambda: tracker, plate_reader_factory=lambda: plates,
+            annotate_frames=False, require_confirmed_plate=True, **options)
+        return AnalysisRun(pipeline, self.auth, identity, evidence)

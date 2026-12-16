@@ -4,12 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from sqlalchemy import text
-from src.database.models import ViolationORM, VehicleORM, VideoORM, SystemSettingsORM
+from src.database.models import ViolationORM, VehicleORM, VideoORM
 from cezai.ui.activity import archive_operation
-from cezai.ui.plate_review import REVIEW_KEY, VIDEO_KEY
 
 from src.database.repository import SqlAlchemyViolationRepository, VideoRepository
-from cezai.ui.plate_review import review_status
 
 
 @dataclass(frozen=True)
@@ -26,8 +24,6 @@ class ArchivedViolation:
     fine_amount: float
     penalty_points: int
     evidence_path: str | None
-    plate_review_status: str = 'legacy'
-    plate_candidate: str | None = None
 
 
 class ArchiveService:
@@ -56,7 +52,6 @@ class ArchiveService:
                 for record in records:
                     if record.evidence_image_path:
                         candidates.add(record.evidence_image_path)
-                    db.query(SystemSettingsORM).filter_by(setting_key=REVIEW_KEY+str(record.id)).delete()
                     db.delete(record)
                 deleted = len(records)
                 db.flush()
@@ -67,12 +62,7 @@ class ArchiveService:
                 videos = db.query(VideoORM).filter(~VideoORM.id.in_(
                     db.query(VehicleORM.video_id).filter(VehicleORM.video_id.isnot(None)))).all()
                 for video in videos:
-                    db.query(SystemSettingsORM).filter_by(setting_key=VIDEO_KEY+str(video.id)).delete()
                     db.delete(video)
-                if all_records:
-                    db.query(SystemSettingsORM).filter(
-                        SystemSettingsORM.setting_key.startswith(REVIEW_KEY) |
-                        SystemSettingsORM.setting_key.startswith(VIDEO_KEY)).delete(synchronize_session=False)
                 remaining = [r[0] for r in db.query(ViolationORM.evidence_image_path).all() if r[0]]
                 # Resolve aliases too: two different relative paths can reference one image.
                 shared = set()
@@ -120,7 +110,6 @@ class ArchiveService:
                     record.id, record.timestamp, video_id, videos[video_id], vehicle.vehicle_type,
                     vehicle.track_id, vehicle.plate_number, record.speed, record.speed_limit,
                     record.fine_amount, record.penalty_points, record.evidence_image_path,
-                    *review_status(session, record),
                 ))
         # Re-check outside the read snapshot before presenting protected results.
         self.auth.validate_session(identity, permission)

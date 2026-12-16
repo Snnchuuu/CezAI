@@ -7,11 +7,12 @@ import cv2
 import numpy as np
 from PyQt6 import uic
 from PyQt6.QtCore import QEvent, Qt, QPointF, QRectF
-from PyQt6.QtGui import QColor, QImage, QPixmap, QPainter, QPen, QPolygonF
-from PyQt6.QtWidgets import QCheckBox, QMenu
+from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap, QPainter, QPen, QPolygonF
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QBoxLayout, QCheckBox, QHeaderView, QHBoxLayout, QMenu,
+    QPushButton, QSizePolicy, QTableWidgetItem, QWidget,
+)
 from cezai.ui.vehicle_status import vehicle_status
-from PyQt6.QtWidgets import QAbstractItemView, QBoxLayout, QHeaderView, QSizePolicy, QTableWidgetItem, QWidget, QComboBox, QLineEdit, QFormLayout, QHBoxLayout, QPushButton, QDialog, QDialogButtonBox, QLabel, QMessageBox
-from cezai.ui.ocr_config import OCRConfiguration
 
 from cezai.core.pipeline import FrameResult
 from cezai.core.observers import ViolationEvent
@@ -30,23 +31,9 @@ class RadarView(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         uic.loadUi(str(Path(__file__).with_name("radar_view.ui")), self)
-        # FIX-PLATE-08: selection is snapshotted before the worker starts.
-        self.ocrCombo = QComboBox()
-        self.ocrCombo.addItem('EasyOCR (varsayılan)', 'easy')
-        self.ocrCombo.addItem('PaddleOCR CPU — manuel doğrulamalı pilot', 'paddle-pilot')
-        self.ocrPython = QLineEdit()
-        self.ocrModel = QLineEdit()
-        self.ocrCache = QLineEdit()
-        self.ocrPython.setPlaceholderText('Harici Python çalıştırıcısı')
-        self.ocrModel.setPlaceholderText('Yerel Latin model klasörü')
-        self.ocrCache.setPlaceholderText('Önbellek klasörü (isteğe bağlı)')
-        self.ocrForm = QWidget()
-        row = QHBoxLayout(self.ocrForm)
+        self.displayControls = QWidget()
+        row = QHBoxLayout(self.displayControls)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(QLabel('OCR profili'))
-        row.addWidget(self.ocrCombo, 1)
-        self.ocrPathsButton = QPushButton('OCR yolları…')
-        row.addWidget(self.ocrPathsButton)
         self.showROI = QCheckBox('Alanı göster')
         self.showROI.setChecked(True)
         self.onlyROI = QCheckBox('Sadece alan içi')
@@ -58,37 +45,25 @@ class RadarView(QWidget):
         for label, color in [('Alan dışında', '#9CA3AF'), ('Güncel ölçüm yok', '#EAB308'),
                              ('Sınıra uygun', '#22C55E'), ('Ceza eşiği altında', '#F97316'),
                              ('Cezaya tabi', '#EF4444')]:
-            action = menu.addAction('● ' + label)
+            dot = QPixmap(16, 16)
+            dot.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(dot)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(2, 2, 12, 12)
+            painter.end()
+            icon = QIcon(dot)
+            # Supply the original pixels so Qt won't gray out the disabled icon.
+            icon.addPixmap(dot, QIcon.Mode.Disabled)
+            action = menu.addAction(icon, label)
+            action.setIconVisibleInMenu(True)
             action.setEnabled(False)
         legend.setMenu(menu)
         row.addWidget(legend)
         self.showROI.toggled.connect(self._refresh_presentation)
         self.onlyROI.toggled.connect(self._refresh_presentation)
-        # FIX-PLATE-08: keep path editors out of the video area's minimum height.
-        self.ocrPathsDialog = QDialog(self)
-        self.ocrPathsDialog.setWindowTitle('Harici OCR yolları')
-        self.ocrPathsDialog.resize(720, 210)
-        form = QFormLayout(self.ocrPathsDialog)
-        for label, widget in [('Paddle Python', self.ocrPython),
-                              ('Paddle model', self.ocrModel), ('Paddle önbellek', self.ocrCache)]:
-            form.addRow(label, widget)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Save).setText('Kaydet')
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('Vazgeç')
-        buttons.accepted.connect(self._save_ocr_paths)
-        buttons.rejected.connect(self.ocrPathsDialog.reject)
-        form.addRow(buttons)
-        self.ocrPathsButton.clicked.connect(self._open_ocr_paths)
-        self.radarLayout.insertWidget(1, self.ocrForm)
-        self.ocr_configuration_error = ''
-        try:
-            config = OCRConfiguration.from_environment()
-            self.ocrPython.setText(config.worker_python)
-            self.ocrModel.setText(config.model_directory)
-            self.ocrCache.setText(config.cache_directory)
-        except (OSError, ValueError, TypeError) as error:
-            self.ocr_configuration_error = str(error)
-            self.ocrForm.setToolTip('OCR yapılandırması okunamadı: ' + str(error))
+        self.radarLayout.insertWidget(1, self.displayControls)
         self._image = None
         self._violation_count = 0
         self._preview_started = None
@@ -145,24 +120,6 @@ class RadarView(QWidget):
         self.tablesLayout.setDirection(QBoxLayout.Direction.TopToBottom if wide else QBoxLayout.Direction.LeftToRight)
         extent = max(600, self.width() if wide else self.height())
         self.workSplitter.setSizes([round(extent * .72), round(extent * .28)])
-
-    def ocr_configuration(self):
-        return OCRConfiguration(self.ocrCombo.currentData(), self.ocrPython.text().strip(),
-                                self.ocrModel.text().strip(), self.ocrCache.text().strip())
-
-    def _save_ocr_paths(self):
-        try:
-            self.ocr_configuration().save_paths()
-        except (ValueError, OSError) as error:
-            QMessageBox.warning(self, 'OCR yolları kaydedilemedi', str(error))
-            return
-        self.ocrPathsDialog.accept()
-
-    def _open_ocr_paths(self):
-        previous = [field.text() for field in (self.ocrPython, self.ocrModel, self.ocrCache)]
-        if self.ocrPathsDialog.exec() != QDialog.DialogCode.Accepted:
-            for field, value in zip((self.ocrPython, self.ocrModel, self.ocrCache), previous):
-                field.setText(value)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -241,8 +198,7 @@ class RadarView(QWidget):
             color, status = vehicle_status(observation)
             self._row(self.vehicleTable, row, (
                 observation.track_id, names.get(observation.vehicle_type, observation.vehicle_type),
-                observation.license_plate or (f'Aday: {observation.plate_candidate} · MANUEL'
-                    if observation.plate_candidate else "Okunamadı"), speed,
+                observation.license_plate or "Okunamadı", speed,
                 f"{observation.speed_limit:g}", status,
             ), color)
 
@@ -298,7 +254,7 @@ class RadarView(QWidget):
         # Flush once at completion; ordinary metric label updates are limited to 2 Hz.
         self._update_metrics(perf_counter(), force=True)
 
-    def show_violation(self, event: ViolationEvent, *, demo: bool) -> None:
+    def show_violation(self, event: ViolationEvent) -> None:
         self._violation_count += 1
         self.violationCount.setText(str(self._violation_count))
         self.violationTable.insertRow(0)
@@ -310,12 +266,9 @@ class RadarView(QWidget):
         ), "#ff8798")
         if self.violationTable.rowCount() > 100:
             self.violationTable.removeRow(100)
-        prefix = "DEMO · " if demo else ""
         record = (f"DB kaydı #{event.database_record_id} doğrulandı"
-                  if not demo and isinstance(event.database_record_id, int) else "DB kaydı doğrulanmadı")
-        if not demo and self.ocrCombo.currentData() == 'paddle-pilot':
-            record += ' · Manuel plaka doğrulaması bekliyor; gönderilemez'
-        self.set_alarm(True, f"● {prefix}İhlal bildirimi · Araç #{event.track_id} · {record}")
+                  if isinstance(event.database_record_id, int) else "DB kaydı doğrulanmadı")
+        self.set_alarm(True, f"● İhlal bildirimi · Araç #{event.track_id} · {record}")
 
     def _scale_image(self) -> None:
         if self._image is not None:

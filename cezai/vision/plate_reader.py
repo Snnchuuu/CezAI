@@ -36,9 +36,6 @@ import numpy as np
 
 from cezai.core.exceptions import CezAIException
 from cezai.vision.plate_schedule import PlateReadSchedule
-from cezai.vision.ocr_strategies import (
-    IOCRStrategy, EasyOCRStrategy, OCRBackendError, preprocess_easyocr,
-)
 
 
 class PlateReadError(CezAIException):
@@ -200,7 +197,6 @@ class PlateReader:
         ocr_model_directory: Optional[str] = None,
         download_enabled: bool = False,
         smart_scheduling: bool = True,
-        ocr_strategy: Optional[IOCRStrategy] = None,
         small_plate_reads_per_track: int = 0,
         departing_confirmation: bool = False,
     ):
@@ -242,15 +238,13 @@ class PlateReader:
         self._attempts: dict[int, int] = {}      # track_id -> kaç kez okuma denendi
         self._last_frame: dict[int, int] = {}    # track_id -> en son hangi karede okundu
 
-        # FIX-PLATE-04: selection is explicit; existing callers still use EasyOCR.
         try:
-            self.ocr_strategy = ocr_strategy if ocr_strategy is not None else EasyOCRStrategy(
-                gpu=self.device.startswith("cuda"), model_directory=ocr_model_directory,
-                download_enabled=download_enabled, preprocess=self._preprocess)
+            import easyocr
+            self.ocr = easyocr.Reader(
+                ["en"], gpu=self.device.startswith("cuda"),
+                model_storage_directory=ocr_model_directory, download_enabled=download_enabled)
         except (ImportError, RuntimeError, OSError) as error:
             raise PlateReadError(f"OCR başlatılamadı: {error}") from error
-        # Retain the legacy EasyOCR handle for callers that instrument .readtext.
-        self.ocr = getattr(self.ocr_strategy, "reader", None)
 
     def detect_plate(self, vehicle_crop: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
         """Araç kırpıntısı içindeki en güvenilir plaka kutusunu bulur.
@@ -279,23 +273,25 @@ class PlateReader:
     @staticmethod
     def _preprocess(plate_crop: np.ndarray) -> np.ndarray:
         """Plaka görüntüsünü OCR'a hazırlar: gri tonlama + büyütme + kontrast artırma."""
-        return preprocess_easyocr(plate_crop)
+        import cv2
+        gray = cv2.cvtColor(plate_crop, cv2.COLOR_BGR2GRAY) if plate_crop.ndim == 3 else plate_crop
+        if gray.shape[0] < 60:
+            scale = 60 / max(gray.shape[0], 1)
+            gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        return cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
 
     def read_text(self, plate_crop: np.ndarray) -> PlateResult:
         """Kırpılmış bir plaka görüntüsündeki metni okur."""
         if plate_crop is None or plate_crop.size == 0:
             return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
 
-        strategy = getattr(self, "ocr_strategy", None)
-        if strategy is None:
-            strategy = EasyOCRStrategy(reader=self.ocr, preprocess=self._preprocess)
-        elif isinstance(strategy, EasyOCRStrategy):
-            strategy.reader = self.ocr
-        try:
-            reading = strategy.read(plate_crop)
-        except OCRBackendError as error:
-            raise PlateReadError(str(error)) from error
-        raw_text, confidence = reading.raw_text, reading.confidence
+        items = self.ocr.readtext(self._preprocess(plate_crop),
+                                  allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", detail=1)
+        if not items:
+            return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
+        items.sort(key=lambda item: item[0][0][0])
+        raw_text = "".join(text for _, text, _ in items)
+        confidence = float(np.mean([score for _, _, score in items]))
 
         plate = normalize_plate(raw_text)
         if (plate is None or not np.isfinite(confidence) or not 0 <= confidence <= 1
@@ -303,12 +299,6 @@ class PlateReader:
             # Formata uymuyor veya OCR emin değil: yanlış plakaya ceza yazmamak için "Okunamadı"
             return PlateResult(text=UNREADABLE, is_valid=False, confidence=confidence, raw_text=raw_text)
         return PlateResult(text=plate, is_valid=True, confidence=confidence, raw_text=raw_text)
-
-    def close(self) -> None:
-        """Release an optional worker; EasyOCR's default strategy needs no worker."""
-        strategy = getattr(self, "ocr_strategy", None)
-        if strategy is not None:
-            strategy.close()
 
     def read(self, frame: np.ndarray, vehicle_bbox: Tuple[int, int, int, int]) -> PlateResult:
         """Tam akış: karedeki araç kutusu -> plaka kutusu -> plaka metni.

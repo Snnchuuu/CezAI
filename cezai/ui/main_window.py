@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
     QButtonGroup, QFileDialog, QLabel, QMainWindow, QVBoxLayout, QWidget,
 )
 
-from cezai.ui.demo import DemoPipeline
 from cezai.ui.radar_view import RadarView
 from cezai.ui.theme import STYLESHEET
 from cezai.ui.icons import navigation_icon
@@ -30,8 +29,7 @@ from cezai.ui.report_view import ReportView
 class MainWindow(QMainWindow):
     logout_requested = pyqtSignal()
 
-    def __init__(self, *, demo_factory: Callable = DemoPipeline,
-                 analysis_factory: Callable | None = None,
+    def __init__(self, *, analysis_factory: Callable | None = None,
                  identity: UserIdentity | None = None,
                  preview_pipeline_factory: Callable = FirstFramePipeline,
                  auth_service: AuthService | None = None,
@@ -75,12 +73,10 @@ class MainWindow(QMainWindow):
         self.logout_notice = ""
         self.last_error: WorkerError | None = None
         self._video_path: str | None = None
-        self._demo_factory = demo_factory
         # Real integration must provide genuine video identity/calibration itself.
         self._analysis_factory = analysis_factory
         self.analysis_service = (real_analysis_service if real_analysis_service is not None else
                                  RealAnalysisService(auth_service) if auth_service is not None else None)
-        self._run_demo = True
         self.session = VideoSession()
         self.preview_session = VideoSession()
         self._preview_pipeline_factory = preview_pipeline_factory
@@ -96,7 +92,6 @@ class MainWindow(QMainWindow):
         self.radar.selectButton.clicked.connect(self.select_video)
         self.radar.startButton.clicked.connect(self.start_processing)
         self.radar.stopButton.clicked.connect(self.stop_processing)
-        self.radar.modeCombo.currentIndexChanged.connect(self._mode_changed)
         self.logoutButton.clicked.connect(self.logout)
         role_name = {"admin": "Yönetici", "operator": "Operatör"}.get(
             identity.role if identity else "", "Yetkisiz")
@@ -136,7 +131,7 @@ class MainWindow(QMainWindow):
         if auth_service is not None:
             self._auth_timer.start()
         self.setStyleSheet(STYLESHEET)
-        self._mode_changed(0)
+        self._initialize_radar()
 
     def _archive_changed(self):
         self.report_view.clear()
@@ -283,41 +278,28 @@ class MainWindow(QMainWindow):
         elif self._closing:
             QTimer.singleShot(0, self.close)
 
-    @pyqtSlot(int)
-    def _mode_changed(self, index: int) -> None:
+    def _initialize_radar(self) -> None:
         self.radar.reset()
-        if index == 0:
-            self.radar.modeBanner.setText(
-                "DEMO MODU · Sentetik görüntü ve test gözlemleri. Gerçek analiz veya DB kaydı yapılmaz.")
-            self.radar.limitValue.setText("Demo: 100 km/sa")
-            self.radar.startButton.setText("Demoyu başlat")
-            message = "● Hazır · Demo, seçilen video dosyasını okumaz."
-        else:
-            self.radar.modeBanner.setText(
-                "GERÇEK ANALİZ · Video, kalibrasyon, yetki ve yerel modeller worker içinde doğrulanır. DB kayıt sonucu ayrıca gösterilir."
-                if self.analysis_service is not None else
-                "GERÇEK ANALİZ · Veritabanı oturumu henüz bağlı değil; analiz başlatılamaz.")
-            self.radar.limitValue.setText("—")
-            self.radar.startButton.setText("Analizi başlat")
-            message = ("● Entegrasyon bekliyor · Gerçek analiz başlatılamaz."
-                       if self.analysis_service is None and self._analysis_factory is None else
-                       "● Hazır · Video seçin, kalibrasyonu uygulayın; yerel model kontrolü başlatmada yapılır.")
+        self.radar.modeBanner.setText(
+            "GERÇEK ANALİZ · Video, kalibrasyon, yetki ve yerel modeller worker içinde doğrulanır. DB kayıt sonucu ayrıca gösterilir."
+            if self.analysis_service is not None else
+            "GERÇEK ANALİZ · Veritabanı oturumu henüz bağlı değil; analiz başlatılamaz.")
+        self.radar.limitValue.setText("—")
+        self.radar.startButton.setText("Analizi başlat")
+        message = ("● Entegrasyon bekliyor · Gerçek analiz başlatılamaz."
+                   if self.analysis_service is None and self._analysis_factory is None else
+                   "● Hazır · Video seçin, kalibrasyonu uygulayın; yerel model kontrolü başlatmada yapılır.")
         self._set_state("idle", message)
 
     def _refresh_controls(self) -> None:
         active = self.session.is_running or self.preview_session.is_running or self._state in {"starting", "running", "stopping"}
-        demo = self.radar.modeCombo.currentIndex() == 0
-        ready = demo or ((self._analysis_factory is not None or self.analysis_service is not None)
+        ready = ((self._analysis_factory is not None or self.analysis_service is not None)
                          and self._video_path is not None and self.calibration_data is not None)
         authorized = bool(self._identity and self._identity.can("radar")) and not self._logging_out
         self.radar.startButton.setEnabled(not active and ready and not self._closing and authorized)
         self.radar.stopButton.setEnabled(active and self._state in {"starting", "running"})
         self.radar.selectButton.setEnabled(not active and not self._closing and authorized)
-        self.radar.modeCombo.setEnabled(not active and not self._closing and authorized)
-        self.radar.ocrForm.setEnabled(not self._closing and authorized and not demo)
-        # Visual filters remain usable during analysis; model/profile paths stay locked.
-        self.radar.ocrCombo.setEnabled(not active)
-        self.radar.ocrPathsButton.setEnabled(not active)
+        self.radar.displayControls.setEnabled(not self._closing and authorized)
         self.logoutButton.setEnabled(self._identity is not None and not self._logging_out)
         self.calibration_view.set_locked(active or self._logging_out or self._closing)
         self.admin_view.set_locked(active or self._logging_out or self._closing)
@@ -351,8 +333,7 @@ class MainWindow(QMainWindow):
         name = Path(path).name
         self.radar.fileLabel.setText(name if len(name) <= 34 else name[:30] + "…")
         self.radar.fileLabel.setToolTip(path)
-        self._set_state("idle", "● Video seçildi · Demo modu bu dosyayı işlemez."
-                        if self.radar.modeCombo.currentIndex() == 0 else "● Video seçildi.")
+        self._set_state("idle", "● Video seçildi.")
 
     @pyqtSlot()
     def start_processing(self) -> None:
@@ -360,24 +341,17 @@ class MainWindow(QMainWindow):
             return
         if self.session.is_running or self.preview_session.is_running or self._closing:
             return
-        self._run_demo = self.radar.modeCombo.currentIndex() == 0
-        if not self._run_demo and ((self._analysis_factory is None and self.analysis_service is None)
-                                  or self._video_path is None or self.calibration_data is None):
+        if ((self._analysis_factory is None and self.analysis_service is None)
+                or self._video_path is None or self.calibration_data is None):
             self._set_state("idle", "● Gerçek analiz için doğrulanmış oturum, video seçimi ve kalibrasyon gerekiyor.")
             return
         self.radar.reset()
         self.last_error = None
         self._set_state("starting", "● Başlatılıyor · İşleme oturumu hazırlanıyor…")
-        if self._run_demo:
-            factory = self._demo_factory
-        elif self._analysis_factory is None:
+        if self._analysis_factory is None:
             service, identity = self.analysis_service, self._identity
             path, calibration = self._video_path, self.calibration_data
-            ocr = self.radar.ocr_configuration()
-            if ocr.manual_review:
-                self.radar.modeBanner.setText('PADDLE CPU PİLOT · Erken okuma AÇIK · Ham crop · Küçük plaka KAPALI · Adaylar manuel doğrulama bekler; ceza çıktısı değildir.')
-                self.radar.vehicleTable.setColumnWidth(2, 250)
-            factory = lambda: service.prepare(identity, path, calibration, ocr_configuration=ocr)
+            factory = lambda: service.prepare(identity, path, calibration)
         else:
             path, analysis = self._video_path, self._analysis_factory
             factory = lambda: analysis(path)  # Constructed by VideoWorker, not the GUI.
@@ -396,7 +370,7 @@ class MainWindow(QMainWindow):
     @pyqtSlot()
     def _on_started(self) -> None:
         if self._state != "stopping":
-            self._set_state("running", "● İşlem devam ediyor · " + ("SENTETİK DEMO" if self._run_demo else "Gerçek analiz"))
+            self._set_state("running", "● İşlem devam ediyor · Gerçek analiz")
 
     @pyqtSlot(object)
     def _on_frame(self, result) -> None:
@@ -408,7 +382,7 @@ class MainWindow(QMainWindow):
 
     @pyqtSlot(object)
     def _on_violation(self, event) -> None:
-        self.radar.show_violation(event, demo=self._run_demo)
+        self.radar.show_violation(event)
 
     @pyqtSlot(object)
     def _on_error(self, error: WorkerError) -> None:
@@ -426,7 +400,7 @@ class MainWindow(QMainWindow):
             self._refresh_controls()
         else:
             message = "İşlem tamamlandı" if outcome == "completed" else "İşlem durduruldu"
-            self._set_state(outcome, "● " + message + (" · DEMO" if self._run_demo else ""))
+            self._set_state(outcome, "● " + message)
         if self._logging_out:
             QTimer.singleShot(0, self._complete_logout)
         elif self._closing:

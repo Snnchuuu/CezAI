@@ -5,7 +5,7 @@ Use a fresh pipeline (and fresh component factories) for each video session.
 """
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
 import math
@@ -67,7 +67,6 @@ class VehicleObservation:
     license_plate: str | None
     speed_limit: float
     measurement: SpeedMeasurement
-    plate_candidate: str | None = None
     inside_measurement_area: bool | None = None
     penalizable: bool = False
     normalized_bbox: tuple[float, float, float, float] | None = None
@@ -162,8 +161,6 @@ class VideoPipeline:
         annotate_frames: bool = False,
         require_confirmed_plate: bool = False,
         plate_history_grace_frames: int | None = None,
-        late_plate_linker: Callable[[ViolationEvent, str], bool] | None = None,
-        manual_plate_review: bool = False,
     ) -> None:
         if isinstance(video_id, bool) or not isinstance(video_id, int):
             raise TypeError("video_id must be an integer.")
@@ -191,8 +188,6 @@ class VideoPipeline:
                 or not isinstance(plate_history_grace_frames, int) or plate_history_grace_frames < 0):
             raise ValueError("plate_history_grace_frames must be a nonnegative integer or None.")
         self.plate_history_grace_frames = plate_history_grace_frames
-        self.late_plate_linker = late_plate_linker
-        self.manual_plate_review = manual_plate_review
 
     def run(self, *, should_stop: Callable[[], bool] | None = None) -> Iterator[FrameResult]:
         """Iterate within contextlib.closing() if the consumer may break early.
@@ -223,7 +218,6 @@ class VideoPipeline:
             vehicles: dict[int, Vehicle] = {}
             last_display: dict[int, float] = {}
             notified: set[int] = set()
-            pending_plate_links: dict[int, ViolationEvent] = {}
             previous_ids: set[int] = set()
             last_frame_idx = -1
             frames = iter(reader.read_frames())
@@ -250,19 +244,16 @@ class VideoPipeline:
                     last_display.pop(lost_id, None)
                 for expired_id in history.expire(frame_idx, current_ids):
                     plates.clear_track(expired_id)
-                    pending_plate_links.pop(expired_id, None)
                 observations, events = [], []
                 for track in tracks:
                     if history.observe(track.track_id, track.bbox, frame_idx):
                         plates.clear_track(track.track_id)
-                        pending_plate_links.pop(track.track_id, None)
                     limit = self.speed_limits[track.class_name]
                     vehicle = vehicles.get(track.track_id)
                     if vehicle is None or vehicle.vehicle_type != track.class_name:
                         if vehicle is not None:
                             measurements.clear_track(track.track_id)
                             last_display.pop(track.track_id, None)
-                            pending_plate_links.pop(track.track_id, None)
                         vehicle = VehicleFactory.create_vehicle(track.class_name, track.track_id, limit)
                         vehicles[track.track_id] = vehicle
                     vehicle.speed_limit = limit
@@ -270,16 +261,6 @@ class VideoPipeline:
                     # Persistence may opt into confirmed OCR only; legacy behavior stays.
                     if self.require_confirmed_plate and not plates.is_confirmed(track.track_id):
                         vehicle.license_plate = None
-                    # FIX-PLATE-07: opt-in enrichment, never a second violation.
-                    # Continuity resets discard the original committed-row binding.
-                    pending = pending_plate_links.get(track.track_id)
-                    if pending is not None and pending.vehicle_type != track.class_name:
-                        pending_plate_links.pop(track.track_id)
-                        pending = None
-                    if (pending is not None and vehicle.license_plate
-                            and plates.is_confirmed(track.track_id)):
-                        pending_plate_links.pop(track.track_id)
-                        self.late_plate_linker(pending, vehicle.license_plate)
                     point = self.view.transform_point(track.bottom_center)
                     inside = all(math.isfinite(v) for v in point) and self.view.is_inside_target_area(point)
                     if inside:
@@ -300,9 +281,8 @@ class VideoPipeline:
                             measurement = SpeedMeasurement(None, False, False, "invalid_speed")
                     observations.append(VehicleObservation(
                         vehicle.track_id, vehicle.vehicle_type,
-                        None if self.manual_plate_review else vehicle.license_plate,
+                        vehicle.license_plate,
                         vehicle.get_speed_limit(), measurement,
-                        vehicle.license_plate if self.manual_plate_review else None,
                         inside,
                         measurement.penalty_eligible and self.strategy.calculate_details(
                             vehicle.speed, vehicle.get_speed_limit()).is_penalizable,
@@ -319,7 +299,7 @@ class VideoPipeline:
                         speed=vehicle.speed, speed_limit=vehicle.get_speed_limit(),
                         fine_amount=result.fine_amount, penalty_points=result.penalty_points,
                         video_id=self.video_id,
-                        license_plate=None if self.manual_plate_review else vehicle.license_plate,
+                        license_plate=vehicle.license_plate,
                         evidence_frame=_marked_evidence(frame, track, vehicle.speed, vehicle.get_speed_limit()),
                         timestamp=self.clock(),
                     )
@@ -331,17 +311,6 @@ class VideoPipeline:
                     # This marks an attempted notification, not a committed DB row.
                     notified.add(track.track_id)
                     self.subject.notify(event)
-                    if (self.late_plate_linker is not None and event.license_plate is None
-                            and isinstance(event.database_record_id, int)
-                            and not isinstance(event.database_record_id, bool)
-                            and event.database_record_id > 0):
-                        pending_plate_links[track.track_id] = replace(event, evidence_frame=None)
-                        if (self.manual_plate_review and vehicle.license_plate
-                                and plates.is_confirmed(track.track_id)):
-                            # FIX-PLATE-09: candidates already present at violation time
-                            # follow the same manual path as late OCR candidates.
-                            self.late_plate_linker(pending_plate_links.pop(track.track_id),
-                                                   vehicle.license_plate)
                     events.append(event)
                 previous_ids = current_ids
                 output = tracker.draw_tracks(frame, tracks) if self.annotate_frames else frame
@@ -355,14 +324,11 @@ class VideoPipeline:
             raise
         finally:
             cleanup_errors = []
-            # FIX-PLATE-04: close OCR workers on completion, cancellation and error.
             if isinstance(plates, PlateReader):
-                for name, cleanup in (("Plate state cleanup", plates.reset),
-                                      ("OCR backend cleanup", plates.close)):
-                    try:
-                        cleanup()
-                    except BaseException as error:
-                        cleanup_errors.append((name, error))
+                try:
+                    plates.reset()
+                except BaseException as error:
+                    cleanup_errors.append(("Plate state cleanup", error))
             if reader is not None:
                 try:
                     reader.release()

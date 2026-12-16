@@ -48,7 +48,7 @@ def test_radar_aspect_layout_and_resize_roundtrip(size):
             assert radar._wide_layout==(current[0]==1920)
             assert radar.vehicleTable.columnWidth(2)>=100
             assert radar.vehicleTable.height()>=120
-        assert window.radar.startButton.isEnabled() and window.radar.selectButton.isEnabled()
+        assert not window.radar.startButton.isEnabled() and window.radar.selectButton.isEnabled()
         assert not window.radar.stopButton.isEnabled()
         assert "Kaynak video FPS" in window.radar.previewMeta.text()
         assert window.radar.violationsTitle.text()=="Son ihlaller"
@@ -194,8 +194,10 @@ def test_role_icons_badges_and_management_guards(management_db,role):
 @pytest.mark.parametrize("action",["logout","close"])
 def test_owner_exit_closes_large_evidence_and_joins_worker(evidence_ui,action):
     fixture=evidence_ui;pipeline=FakePipeline(count=30,block=Event())
-    window=MainWindow(identity=fixture.owner,auth_service=fixture.auth,demo_factory=lambda:pipeline,
+    window=MainWindow(identity=fixture.owner,auth_service=fixture.auth,analysis_factory=lambda path: pipeline,
                       real_analysis_service=SimpleNamespace(evidence_root=fixture.root))
+    window._video_path = "test.mp4"
+    window.calibration_data = object()
     window.show()
     try:
         window.archive_view.reload();wait_for(lambda:not window.archive_view.busy)

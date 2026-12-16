@@ -15,7 +15,6 @@ from cezai.core.pipeline import SpeedMeasurement
 from cezai.ui.analysis import EvidenceStore, ModelResources
 from cezai.ui.calibration import CalibrationData
 from cezai.ui.main_window import MainWindow
-from cezai.ui.demo import DemoPipeline
 from cezai.ui.application import ApplicationController
 from src.database.models import VideoORM, VehicleORM, ViolationORM, SystemSettingsORM
 
@@ -223,7 +222,7 @@ def test_main_window_runs_preparation_in_worker_and_reports_real_db_id(real_anal
     window = MainWindow(identity=f.owner, auth_service=f.auth, real_analysis_service=f.service)
     window._video_path = str(f.path)
     window.calibration_data = f.calibration
-    window.radar.modeCombo.setCurrentIndex(1)
+    window._refresh_controls()
     thread_id = get_ident()
     try:
         assert window.radar.startButton.isEnabled()
@@ -240,21 +239,17 @@ def test_main_window_runs_preparation_in_worker_and_reports_real_db_id(real_anal
         window.close()
 
 
-def test_demo_never_calls_real_service_or_creates_database_records(real_analysis_fixture):
+def test_missing_video_cannot_start_analysis_or_create_records(real_analysis_fixture):
     f = real_analysis_fixture
-    window = MainWindow(identity=f.owner, auth_service=f.auth, real_analysis_service=f.service,
-                        demo_factory=lambda: DemoPipeline(20, .001))
+    window = MainWindow(identity=f.owner, auth_service=f.auth, real_analysis_service=f.service)
     try:
         window.start_processing()
-        deadline = time.monotonic() + 5
-        while window.session.is_running and time.monotonic() < deadline:
-            QTest.qWait(5)
-        assert window.state == "completed"
+        assert not window.session.is_running
+        assert window.state == "idle"
         f.resources.check.assert_not_called()
         with f.sessions() as session:
             assert session.query(VideoORM).count() == session.query(ViolationORM).count() == 0
         assert not f.service.evidence_root.exists()
-        assert "DB kaydı doğrulanmadı" in window.radar.alarmLabel.text()
     finally:
         window.session.shutdown()
         window.close()
@@ -269,7 +264,7 @@ def test_logout_stops_real_run_and_leaves_no_unreferenced_evidence(real_analysis
     window = controller.main_window
     window._video_path = str(f.path)
     window.calibration_data = f.calibration
-    window.radar.modeCombo.setCurrentIndex(1)
+    window._refresh_controls()
     window.start_processing()
     deadline = time.monotonic() + 5
     while len(f.readers) < 2 and time.monotonic() < deadline:

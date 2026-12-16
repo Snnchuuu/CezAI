@@ -10,7 +10,6 @@ from cezai.ui.archive import ArchiveService
 from src.database.models import ViolationORM
 from src.reports.pdf_generator import ViolationPdfGenerator
 from src.reports.excel_exporter import ExcelExporter
-from cezai.ui.plate_review import require_reviewed
 from cezai.ui.activity import report_operation
 
 
@@ -64,7 +63,6 @@ class ReportService:
                     record = session.get(ViolationORM, record_id)
                     if record is None:
                         raise ValueError("Seçilen ihlal artık bulunamıyor.")
-                    require_reviewed(session, [record])
                     evidence = None
                     if record.evidence_image_path:
                         try:
@@ -84,7 +82,6 @@ class ReportService:
                 else:
                     from src.database.repository import SqlAlchemyViolationRepository
                     records = SqlAlchemyViolationRepository(session).search_violations(plate.strip(), start, end, limit=None)
-                    require_reviewed(session, records)
                     checkpoint()
                     ExcelExporter().export_violations(records, str(temporary))
                     count, total = len(records), sum(float(row.fine_amount or 0) for row in records)

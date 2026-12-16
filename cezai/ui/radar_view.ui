@@ -24,7 +24,7 @@
       <bool>true</bool>
      </property>
      <property name="text">
-      <string>DEMO MODU · Sentetik görüntü ve test gözlemleri. Gerçek analiz veya DB kaydı yapılmaz.</string>
+      <string>GERÇEK ANALİZ · Video seçin ve kalibrasyonu uygulayın.</string>
      </property>
     </widget>
    </item>
@@ -83,7 +83,7 @@
         <item>
          <widget class="QLabel" name="limitValue">
           <property name="text">
-           <string>Demo: 100 km/sa</string>
+           <string>—</string>
           </property>
          </widget>
         </item>
@@ -94,20 +94,6 @@
    </item>
    <item>
     <layout class="QHBoxLayout" name="controlsLayout">
-     <item>
-      <widget class="QComboBox" name="modeCombo">
-       <item>
-        <property name="text">
-         <string>Demo / sentetik</string>
-        </property>
-       </item>
-       <item>
-        <property name="text">
-         <string>Gerçek analiz</string>
-        </property>
-       </item>
-      </widget>
-     </item>
      <item>
       <widget class="QPushButton" name="selectButton">
        <property name="text">
@@ -131,7 +117,7 @@
      <item>
       <widget class="QPushButton" name="startButton">
        <property name="text">
-        <string>Demoyu başlat</string>
+        <string>Analizi başlat</string>
        </property>
       </widget>
      </item>
@@ -194,8 +180,7 @@
           <set>Qt::AlignCenter</set>
          </property>
          <property name="text">
-          <string>Görüntü akışı hazır olduğunda burada gösterilir.
-Demoyu başlatarak paneli deneyebilirsiniz.</string>
+          <string>Analiz başladığında video burada gösterilir.</string>
          </property>
         </widget>
        </item>

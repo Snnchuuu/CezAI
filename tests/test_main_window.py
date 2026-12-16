@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QFileDialog
 
 from cezai.core.observers import ViolationEvent, ViolationSubject
 from cezai.core.pipeline import FrameResult, SpeedMeasurement, VehicleObservation
-from cezai.ui.demo import DemoPipeline
+from test_workers import FakePipeline
 from cezai.ui.main_window import MainWindow
 from cezai.ui.radar_view import bgr_to_qimage
 from cezai.ui.workers import WorkerError
@@ -26,8 +26,7 @@ def wait_for(predicate, timeout=5):
 
 @pytest.fixture
 def window(qt_application):
-    widget = MainWindow(demo_factory=lambda: DemoPipeline(20, .002),
-                        identity=UserIdentity(1, "test_operator", "admin"))
+    widget = MainWindow(identity=UserIdentity(1, "test_operator", "admin"))
     widget.show()
     QCoreApplication.processEvents()
     yield widget
@@ -38,11 +37,18 @@ def window(qt_application):
     QCoreApplication.processEvents()
 
 
-def test_designer_smoke_demo_and_navigation(window):
+def prepare_analysis(window, factory):
+    window._video_path = "test.mp4"
+    window.calibration_data = object()
+    window._analysis_factory = lambda path: factory()
+    window._refresh_controls()
+
+
+def test_designer_smoke_and_navigation(window):
     assert window.windowTitle() == "CezAI | Radar Kontrol Merkezi"
-    assert window.radar.startButton.isEnabled()
+    assert not window.radar.startButton.isEnabled()
     assert not window.radar.stopButton.isEnabled()
-    assert "DEMO MODU" in window.radar.modeBanner.text()
+    assert "GERÇEK ANALİZ" in window.radar.modeBanner.text()
     assert window.sessionInfo.text() == "test_operator · Yönetici"
     window.calibrationNav.click()
     assert window.pages.currentWidget() is not window.radar
@@ -53,7 +59,6 @@ def test_designer_smoke_demo_and_navigation(window):
 
 
 def test_real_analysis_cannot_start_without_integration(window):
-    window.radar.modeCombo.setCurrentIndex(1)
     assert not window.radar.startButton.isEnabled()
     assert "henüz" in window.radar.modeBanner.text()
     assert window.radar.limitValue.text() == "—"
@@ -68,8 +73,7 @@ def test_file_selection_uses_dialog_without_opening_video(window, monkeypatch, t
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
     window.radar.selectButton.click()
     assert window.radar.fileLabel.text() == path.name
-    assert "işlemez" in window.footerStatus.text()
-    window.radar.modeCombo.setCurrentIndex(1)
+    assert "Video seçildi" in window.footerStatus.text()
     assert not window.radar.startButton.isEnabled()  # a file alone is not calibration/video identity
 
 
@@ -80,16 +84,17 @@ def test_file_dialog_cancel_preserves_state(window, monkeypatch):
     assert window.state == "idle"
 
 
-def test_demo_connects_worker_frames_violations_and_completion(window):
+def test_analysis_connects_worker_frames_violations_and_completion(window):
+    prepare_analysis(window, lambda: FakePipeline(count=1))
     window.radar.startButton.click()
     assert not window.radar.startButton.isEnabled()
     assert window.radar.stopButton.isEnabled()
-    assert not window.radar.modeCombo.isEnabled()
+    assert not window.radar.selectButton.isEnabled()
     wait_for(lambda: window.state == "completed")
-    assert window.radar.vehicleTable.rowCount() == 3
+    assert window.radar.vehicleTable.rowCount() == 1
     assert window.radar.violationTable.rowCount() == 1
     assert window.radar.violationTable.item(0, 4).text() == "3.135,00 TL"
-    assert "DEMO" in window.radar.alarmLabel.text()
+    assert "İhlal bildirimi" in window.radar.alarmLabel.text()
     assert "DB kaydı doğrulanmadı" in window.radar.alarmLabel.text()
     assert window.radar.startButton.isEnabled()
     assert not window.radar.stopButton.isEnabled()
@@ -133,6 +138,7 @@ def test_stale_speed_is_explicit_and_preview_preserves_aspect(window):
 
 
 def test_error_is_visible_and_does_not_claim_database_success(window):
+    prepare_analysis(window, FakePipeline)
     window._on_error(WorkerError("Test bağlantı hatası", "RuntimeError", "test traceback"))
     assert window.state == "error"
     assert "Test bağlantı hatası" in window.footerStatus.text()
@@ -143,11 +149,11 @@ def test_error_is_visible_and_does_not_claim_database_success(window):
 
 def test_worker_factory_error_restores_controls(window):
     def broken():
-        raise RuntimeError("Demo hazırlığı başarısız")
-    window._demo_factory = broken
+        raise RuntimeError("Analiz hazırlığı başarısız")
+    prepare_analysis(window, broken)
     window.start_processing()
     wait_for(lambda: window.state == "error" and not window.session.is_running)
-    assert "Demo hazırlığı başarısız" in window.footerStatus.text()
+    assert "Analiz hazırlığı başarısız" in window.footerStatus.text()
     assert window.radar.startButton.isEnabled()
     assert not window.radar.stopButton.isEnabled()
 
@@ -163,7 +169,7 @@ def test_stop_and_close_remain_responsive_until_thread_finishes(window):
                 time.sleep(.001)  # simulate one uninterruptible native call
             if False:
                 yield
-    window._demo_factory = SlowPipeline
+    prepare_analysis(window, SlowPipeline)
     try:
         window.start_processing()
         wait_for(entered.is_set)
@@ -181,11 +187,11 @@ def test_stop_and_close_remain_responsive_until_thread_finishes(window):
     assert window.state == "stopped"
 
 
-def test_violation_table_is_bounded_and_mode_change_clears_demo(window):
+def test_violation_table_is_bounded_and_reset_clears_rows(window):
     for index in range(105):
-        window.radar.show_violation(ViolationEvent(index, "car", 130, 100, 3135), demo=True)
+        window.radar.show_violation(ViolationEvent(index, "car", 130, 100, 3135))
     assert window.radar.violationTable.rowCount() == 100
     assert window.radar.violationCount.text() == "105"
-    window.radar.modeCombo.setCurrentIndex(1)
+    window.radar.reset()
     assert window.radar.violationTable.rowCount() == 0
     assert window.radar.violationCount.text() == "0"
