@@ -1,4 +1,5 @@
 """Bounded, geometry-only road proposals. No physical scale or speed inference."""
+from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -24,6 +25,10 @@ class CalibrationSuggestion:
     vanishing_points: tuple = ()
     frames: int = 0
     fps: float = 0.0
+    alternatives: tuple = ()
+    rejected: tuple = ()
+    trace_count: int = 0
+    edge_count: int = 0
 
 
 # Work at a common image diagonal. All distances below are in these units.
@@ -52,25 +57,6 @@ def _static(first, current, mask):
     if np.max(np.linalg.norm(probes @ matrix[:, :2].T + matrix[:, 2] - probes, axis=1)) > 4:
         return "Kamera hareketi veya yakınlaştırma algılandı."
     return ""
-
-
-def _segments(gray, mask):
-    smooth = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(smooth, 35, 105)
-    # Dense texture (foliage, fencing) can otherwise dominate the Hough accumulator.
-    edges[(mask == 0) | (cv2.blur(edges, (15, 15)) > 52)] = 0
-    lines = cv2.HoughLinesP(edges, 1, np.pi / 360, 28, minLineLength=42, maxLineGap=10)
-    if lines is None:
-        return []
-    # A broken text baseline is not a seam. Require actual edge pixels along the line.
-    support = cv2.dilate(edges, np.ones((3, 3), np.uint8))
-    segments = sorted(lines.reshape(-1, 2, 2).astype(float),
-                      key=lambda x: -np.linalg.norm(x[1] - x[0]))[:160]
-    if not segments:
-        return []
-    a, b = np.stack(segments).transpose(1, 0, 2)
-    x, y = np.rint(np.linspace(a, b, 64)).astype(int).transpose(2, 0, 1)
-    return [s for s, ratio in zip(segments, (support[y, x] > 0).mean(axis=0)) if ratio >= .82][:100]
 
 
 def _tracks(history):
@@ -120,30 +106,104 @@ def _vp_error(vp, lines, centers):
     return abs(lines @ vp) / np.maximum(np.linalg.norm(rays, axis=-1), 1e-9)
 
 
-def _persistent(samples):
-    """Require the same edge in at least two distinct masked frames."""
-    result = []
-    if len(samples) < 2:
-        return result
-    indexed = [(i, s) for i, batch in enumerate(samples) for s in batch]
-    if not indexed:
-        return result
-    ids, segs = zip(*sorted(indexed, key=lambda t: -np.linalg.norm(t[1][1] - t[1][0])))
-    lines = np.array([_line(s) for s in segs])
-    centers = np.mean(segs, axis=1)
-    covered = np.zeros(len(ids), bool)
-    for i, (s, line) in enumerate(zip(segs, lines)):
-        if covered[i]:
+def _edge_sample(gray, mask):
+    """Unpainted joints and curbs can have much lower contrast than paint."""
+    smooth = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(smooth, 18, 48)
+    visible = (mask > 0) & (cv2.blur(edges, (15, 15)) <= 52)
+    return (edges > 0) & visible, visible
+
+
+def _window(samples):
+    hits, seen = np.sum(samples, axis=0, dtype=np.uint8)
+    # Occlusions are missing observations, not evidence against an edge.
+    return (hits >= 2) & (hits * 2 >= seen), seen >= 2
+
+
+def _persistent(windows):
+    """Detect on the union of visible road fragments, then check each window."""
+    if len(windows) < 2:
+        return [], {}
+    hits, seen = np.sum(windows, axis=0, dtype=np.uint8)
+    stable = ((hits >= 2) & (2 * hits >= seen)).astype(np.uint8)
+    raw = cv2.HoughLinesP(stable, 1, np.pi / 360, 25, minLineLength=40, maxLineGap=12)
+    if raw is None or not raw.size:
+        return [], {}
+    kernel = np.ones((3, 3), np.uint8)
+    support = cv2.dilate(stable, kernel)
+    segments = sorted(raw.reshape(-1, 2, 2).astype(float),
+                      key=lambda x: -np.linalg.norm(x[1] - x[0]))[:300]
+    a, b = np.stack(segments).transpose(1, 0, 2)
+    x, y = np.rint(np.linspace(a, b, 64)).astype(int).transpose(2, 0, 1)
+    coverage = support[y, x].mean(axis=0)
+    votes = np.array([cv2.dilate(h.astype(np.uint8), kernel)[y, x].mean(axis=0)
+                      for h, _ in windows])
+    result, evidence = [], {}
+    for i, seg in enumerate(segments):
+        good = votes[:, i] >= .55
+        if coverage[i] < .82 or good.sum() < 2:
             continue
-        near = ((abs(lines[:, :2] @ line[:2]) > .9994)
-                & (abs(centers @ line[:2] + line[2]) < 5)
-                & (np.linalg.norm(centers - centers[i], axis=1) < np.linalg.norm(s[1] - s[0])))
-        if np.any(near & (np.asarray(ids) != ids[i])):
-            result.append(s)
-            covered |= near
+        line = _line(seg)
+        if any(np.max(abs(prev @ line[:2] + line[2])) < 4 and
+               np.linalg.norm(prev.mean(0) - seg.mean(0)) < np.linalg.norm(seg[1] - seg[0])
+               for prev in result):
+            continue
+        result.append(seg)
+        evidence[id(seg)] = (float(coverage[i]), tuple(np.flatnonzero(good).tolist()))
         if len(result) >= 140:
             break
-    return result
+    return _merge(result, evidence)
+
+
+def _merge(segments, support):
+    """Bridge small gaps in collinear curb, paint or joint fragments with common time support."""
+    merged, evidence = [], {}
+    for seg in segments:
+        direction = seg[1] - seg[0]
+        length = np.linalg.norm(direction)
+        direction /= length
+        line = _line(seg)
+        coverage, windows = support[id(seg)]
+        for i, other in enumerate(merged):
+            if np.max(abs(other @ line[:2] + line[2])) > 4:
+                continue
+            bounds = (other - seg[0]) @ direction
+            gap = max(0, min(bounds) - length, -max(bounds))
+            if gap > .45 * min(length, np.ptp(bounds)):
+                continue
+            old, times = evidence[id(other)]
+            common = tuple(sorted(set(times).intersection(windows)))
+            if len(common) < 2:
+                continue
+            joined = np.vstack([seg, other])
+            pos = joined @ direction
+            end = joined[[np.argmin(pos), np.argmax(pos)]]
+            evidence.pop(id(other))
+            merged[i] = end
+            evidence[id(end)] = (min(old, coverage) * (1 - gap / np.ptp(pos)), common)
+            break
+        else:
+            merged.append(seg)
+            evidence[id(seg)] = coverage, windows
+    return merged, evidence
+
+
+def _distinct(traces):
+    """Do not pool discontinuous samples, or count plausible continuations twice."""
+    kept = []
+    for t in sorted(traces, key=lambda x: x[0, 0]):
+        for prev in reversed(kept):
+            gap = t[0, 0] - prev[-1, 0]
+            if not 0 < gap <= min(30, len(prev)):
+                continue
+            v = (prev[-1, 1:3] - prev[-5, 1:3]) / 4
+            w = (t[4, 1:3] - t[0, 1:3]) / 4
+            delta = t[0, 1:3] - prev[-1, 1:3] - gap * v
+            if v @ w > 0 and np.linalg.norm(delta) < .45 * t[0, 4]:
+                break
+        else:
+            kept.append(t)
+    return sorted(kept, key=lambda t: -len(t))
 
 
 def _longest_run(inside):
@@ -188,7 +248,17 @@ def _spans_corridor(segment, left, right):
     return min(1., hi) - max(0., lo) >= .60
 
 
-def _candidate(track, segments, traces, size, motion_vp):
+def _scene_normal(segments, size, vp):
+    """Low-confidence roll hint for near-axial views, never a physical reference."""
+    if vp is None or abs(vp[2]) < 1e-7 or abs(vp[0] / vp[2] - size[0] / 2) > .12 * size[0]:
+        return None
+    slopes = [dy / dx for dx, dy in (s[1] - s[0] for s in segments) if abs(dy) < .10 * abs(dx)]
+    if len(slopes) < 3 or np.std(slopes) > .05:
+        return None
+    return np.array([-np.median(slopes), 1.])
+
+
+def _candidate(track, segments, traces, size, motion_vp, rejected, hint):
     """Fit a corridor around a moving trace, requiring visible support on both sides."""
     xy = track[:, 1:3]
     center = np.median(xy, axis=0)
@@ -203,11 +273,14 @@ def _candidate(track, segments, traces, size, motion_vp):
     sides, transverse = [[], []], []
     if motion_vp is not None and _vp_error(
             motion_vp, _line(xy[[0, -1]]), center) > .12:
+        rejected["hareket yönü uyuşmuyor"] += 1
         return
     for seg in segments:
         line = _line(seg)
         segment_depth = (seg - center) @ axis
-        if abs(line[:2] @ axis) > .78:
+        # Oblique views can project a perpendicular seam at an acute angle.
+        # Check actual corridor coverage and a second seam before trusting it.
+        if abs(line[:2] @ axis) > .55:
             if abs((seg.mean(axis=0) - center) @ across) < max(90, width * 1.6):
                 transverse.append((-(line[:2] @ center + line[2]) / (line[:2] @ axis), seg))
             continue
@@ -218,27 +291,12 @@ def _candidate(track, segments, traces, size, motion_vp):
         offset = -(line[:2] @ center + line[2]) / (line[:2] @ across)
         if not max(9, .23 * width) < abs(offset) < min(280, 2.6 * width):
             continue
-        if min(hi, segment_depth.max()) - max(lo, segment_depth.min()) < .28 * (hi - lo):
+        if min(hi, segment_depth.max()) - max(lo, segment_depth.min()) < min(65, .28 * (hi - lo)):
             continue
         sides[int(offset > 0)].append((abs(offset), seg))
-    if not any(sides):
+    if not all(sides):
+        rejected["iki yan kenar bulunamadı"] += 1
         return
-    inferred = not all(sides)
-    if inferred:
-        if motion_vp is None:
-            return
-        # One occluded side: mirror the supported edge about the trace at its
-        # midpoint, then project toward the independent motion vanishing point.
-        missing = int(not sides[1])
-        offset = min(item[0] for item in sides[1 - missing])
-        if not .45 * width <= offset <= 1.65 * width:
-            return
-        start = center + (2 * missing - 1) * offset * across
-        ray = motion_vp[:2] - start * motion_vp[2]
-        if np.linalg.norm(ray) < 1e-6:
-            return
-        sides[missing].append((offset, np.array([start, start + ray])))
-        sides[1 - missing] = [min(sides[1 - missing], key=lambda pair: pair[0])]
     track_lines = np.array([_line(t[[0, -1], 1:3]) for t in traces])
     centers = np.array([np.mean(t[:, 1:3], axis=0) for t in traces])
     for _, left in sorted(sides[0], key=lambda s: s[0])[:4]:
@@ -246,90 +304,156 @@ def _candidate(track, segments, traces, size, motion_vp):
             a, b = _line(left), _line(right)
             vp = np.cross(a, b)
             errors = _vp_error(vp, track_lines, centers)
-            if errors[0] > .12 or np.mean(errors < .14) < .45:
+            if errors[0] > .10 or np.mean(errors < .14) < .45:
+                rejected["kaçış noktası uyumsuz"] += 1
                 continue
-            # Prefer observed cross seams. Otherwise use local normals only as a rough draft.
-            ends = []
-            for target in (lo, hi):
-                choices = [(abs(z - target), seg) for z, seg in transverse
-                           if abs(z - target) < .19 * (hi - lo) and _spans_corridor(seg, a, b)]
-                ends.append(min(choices, key=lambda c: c[0])[1] if choices else None)
-            measured = all(s is not None for s in ends)
-            if measured:
-                front, back = map(_line, ends)
-                measured = abs(front[:2] @ back[:2]) > .94
-            if not measured:
-                # Never promote a single seam to an observed transverse VP.
-                normal = axis
-                single = [seg for seg in ends if seg is not None]
-                if len(single) == 1:
+            # Prefer seams supported across the corridor. They may lie inside a
+            # long trajectory or slightly beyond its observed endpoints.
+            spans = [(z, seg) for z, seg in transverse if lo - .4 * (hi-lo) <= z <= hi + .4 * (hi-lo)
+                     and _spans_corridor(seg, a, b)]
+            pairs = []
+            for (z1, s1), (z2, s2) in combinations(sorted(spans, key=lambda p: p[0]), 2):
+                if z2 - z1 < max(32, .25 * (hi-lo)) or abs(_line(s1)[:2] @ _line(s2)[:2]) <= .94:
+                    continue
+                pairs.append((abs(z1-lo) + abs(z2-hi), s1, s2))
+            sections = []
+            for _, first, last in sorted(pairs, key=lambda pair: pair[0])[:3]:
+                sections.append((_line(first), _line(last), [first, last]))
+            if not sections:
+                single = []
+                if abs(axis[0]) > .5 and not spans:
+                    rejected["eğik geçişte enine destek yok"] += 1
+                    continue
+                normal = axis if hint is None else hint
+                if spans:
+                    single = [min(spans, key=lambda p: min(abs(p[0]-lo), abs(p[0]-hi)))[1]]
                     normal = _line(single[0])[:2]
                 front, back = [np.r_[normal, -normal @ (center + axis * z)] for z in (lo, hi)]
-            corners = [_intersect(x, y) for x, y in ((a, front), (b, front), (b, back), (a, back))]
-            if any(p is None for p in corners):
-                continue
-            quad = np.array(corners)
-            if np.any(quad < 0) or np.any(quad >= size):
-                continue
-            far, near = np.linalg.norm(quad[1] - quad[0]), np.linalg.norm(quad[2] - quad[3])
-            if min(far, near) < 26 or not .20 < far / near < 1.18:
-                continue
-            if cv2.contourArea(quad.astype(np.float32)) < .006 * np.prod(size):
-                continue
-            try:
-                transform = ViewTransformer(quad, 1., 1.)
-            except CalibrationError:
-                continue
-            runs = []
-            for t, err in zip(traces, errors):
-                if err > .14:
+                sections.append((front, back, single))
+            for front, back, ends in sections:
+                measured = len(ends) == 2
+                corners = [_intersect(x, y) for x, y in ((a, front), (b, front), (b, back), (a, back))]
+                if any(p is None for p in corners):
+                    rejected["paralel kesit"] += 1
                     continue
-                projected = cv2.perspectiveTransform(t[:, None, 1:3].copy(), transform.matrix)[:, 0]
-                run = _longest_run(np.all((projected >= 0) & (projected <= 1), axis=1))
-                if run >= 5:
-                    runs.append(run)
-                elif t is track:
-                    break
-            if not runs or max(runs) < 10:
-                continue
-            if inferred and len(runs) < 2:
-                continue
-            used = ([right if missing == 0 else left] if inferred else [left, right])
-            if measured:
-                used.extend(ends)
-            elif len(single) == 1:
-                used.extend(single)
-            vps = [vp] + ([np.cross(front, back)] if measured else [])
-            score = (not inferred, measured, len(runs), min(30, max(runs)), -errors[0], -abs(near - 1.6 * width))
-            yield score, quad, used, runs, vps
+                quad = np.array(corners)
+                if np.any(quad < 0) or np.any(quad >= size):
+                    rejected["görüntü dışı"] += 1
+                    continue
+                far, near = np.linalg.norm(quad[1] - quad[0]), np.linalg.norm(quad[2] - quad[3])
+                if min(far, near) < 26 or not .20 < far / near < 1.18:
+                    rejected["perspektif oranı"] += 1
+                    continue
+                if cv2.contourArea(quad.astype(np.float32)) < .006 * np.prod(size):
+                    rejected["küçük alan"] += 1
+                    continue
+                try:
+                    transform = ViewTransformer(quad, 1., 1.)
+                except CalibrationError:
+                    rejected["geçersiz homografi"] += 1
+                    continue
+                runs = []
+                for t, err in zip(traces, errors):
+                    if err > .14:
+                        continue
+                    projected = cv2.perspectiveTransform(t[:, None, 1:3].copy(), transform.matrix)[:, 0]
+                    run = _longest_run(np.all((projected >= 0) & (projected <= 1), axis=1))
+                    if run >= 5:
+                        runs.append(run)
+                    elif t is track:
+                        break
+                if not runs or max(runs) < 10:
+                    rejected["kısa geçiş"] += 1
+                    continue
+                used = [left, right, *ends]
+                vps = [vp] + ([np.cross(front, back)] if measured else [])
+                yield quad, used, runs, vps, errors[0], measured
 
 
-def _propose(traces, segments, size, scale, frames, fps):
-    best = None
+def _sensitivity(quad, scale):
+    """Worst relative length drift on interior probes under single-axis ±2 px changes."""
+    plane = np.array([[[.2, .2], [.8, .2], [.8, .8], [.2, .8]]], np.float32)
+    probes = cv2.perspectiveTransform(plane, np.linalg.inv(ViewTransformer(quad, 1., 1.).matrix))
+    worst = 0.
+    for axis in np.eye(8).reshape(8, 4, 2):
+        for sign in (-1, 1):
+            try:
+                h = ViewTransformer(quad + sign * 2 * scale * axis, 1., 1.).matrix
+            except CalibrationError:
+                return np.inf
+            p = cv2.perspectiveTransform(probes, h)[0]
+            lengths = np.linalg.norm(p - np.roll(p, 1, axis=0), axis=1)
+            if not np.isfinite(lengths).all():
+                return np.inf
+            worst = max(worst, float(np.max(abs(lengths / .6 - 1))))
+    return worst
+
+
+def _propose(traces, segments, size, scale, frames, fps, evidence=None):
+    rejected = Counter()
+    candidates = []
     motion_vp = _motion_vp(traces)
-    for t in traces[:16]:
-        ordered = [t] + [other for other in traces if other is not t]
-        for candidate in _candidate(t, segments, ordered, size, motion_vp):
-            if best is None or candidate[0] > best[0]:
-                best = candidate
-    if best is None:
-        reason = ("Güvenilir hareket izi yok." if not traces else
-                  f"{len(traces)} iz ve {len(segments)} kalıcı çizgi ile tutarlı koridor bulunamadı.")
-        return CalibrationSuggestion(reason=reason, frames=frames, fps=fps)
-    score, quad, lines, runs, vps = best
-    original = tuple(map(tuple, (quad / scale).tolist()))
-    ViewTransformer(original, 1., 1.)  # Non-metric unit rectangle for validation only.
+    hint = _scene_normal(segments, size, motion_vp)
+    # Consider both traffic directions and avoid giving all seeds to one flow.
+    seeds = []
+    for sign in (-1, 1):
+        group = [t for t in traces if (t[-1, 2] - t[0, 2] or t[-1, 1] - t[0, 1]) * sign > 0]
+        seeds.extend(group[:10])
+    for t in seeds:
+        flow = t[-1, 1:3] - t[0, 1:3]
+        ordered = [t] + [u for u in traces if u is not t and
+                         (u[-1, 1:3] - u[0, 1:3]) @ flow > 0]
+        for quad, lines, runs, vps, residual, measured in _candidate(
+                t, segments, ordered, size, motion_vp, rejected, hint):
+            support = [evidence[id(line)] for line in lines] if evidence else [(1., ())] * len(lines)
+            temporal = min(s[0] for s in support)
+            sides = min(np.linalg.norm(s[0] - s[1]) / np.linalg.norm(quad[i] - quad[3-i])
+                        for i, s in enumerate(lines[:2]))
+            if sides < .4:
+                rejected["kısa yan destek"] += 1
+                continue
+            fit = 1 - residual / .14
+            score = (2 * measured + fit + temporal + min(1., sides)
+                     + min(len(runs), 4) / 4 + min(np.median(runs) / 40, 1.))
+            candidates.append((score, quad, lines, runs, vps, residual, measured, support))
+    ranked = []
+    for base, quad, lines, runs, vps, residual, measured, support in sorted(
+            candidates, key=lambda c: -c[0]):
+        if any(np.max(np.linalg.norm(quad - item[1], axis=1)) < 12 for item in ranked):
+            rejected["benzer aday"] += 1
+            continue
+        drift = _sensitivity(quad, scale)
+        if drift > .10:
+            rejected["piksel hassasiyeti"] += 1
+            continue
+        score = float(base - 10 * drift)
+        original = tuple(map(tuple, (quad / scale).tolist()))
+        edges = tuple(tuple(map(tuple, (s / scale).tolist())) for s in lines)
+        meta = dict(points=original, lines=edges, dwell=tuple(runs), cross=measured,
+                    residual=float(residual), drift=drift, support=support, score=score)
+        ranked.append((score, quad, meta, vps))
+        if len(ranked) >= 24:
+            break
+    ranked.sort(key=lambda c: -c[0])
+    stats = dict(frames=frames, fps=fps, alternatives=tuple(r[2] for r in ranked[:3]),
+                 rejected=tuple(rejected.most_common()), trace_count=len(traces), edge_count=len(segments))
+    if not ranked:
+        why = rejected.most_common(1)[0][0] if rejected else "yetersiz hareket"
+        return CalibrationSuggestion(reason=f"{len(traces)} iz, {len(segments)} kalıcı çizgi · {why}.", **stats)
+    _, _, best, vps = ranked[0]
+    runs = best["dwell"]
+    original = best["points"]
+    ViewTransformer(original, 1., 1.)
     confidence = "Düşük"
-    if score[0] and score[1]:
-        confidence = "Yüksek" if len(runs) >= 3 and min(runs) >= 15 and -score[4] < .05 else "Orta"
-    detail = "iki enine çizgi" if score[1] else "enine sınırlar yaklaşık, kontrol edin"
-    sides = "iki yan kenar" if score[0] else "bir yan kenar tahmini"
-    reason = f"{len(runs)} iz, {sides}, {detail}. En uzun geçiş {max(runs)} kare."
-    edges = tuple(tuple(map(tuple, (s / scale).tolist())) for s in lines)
-    # Convert homogeneous VP coordinates to original pixels, keeping infinity representable.
+    if best["cross"] and best["drift"] < .07:
+        confidence = "Yüksek" if (len(runs) >= 3 and min(runs) >= 15 and best["residual"] < .05
+                                  and best["drift"] < .03) else "Orta"
+    detail = "iki enine çizgi" if best["cross"] else "enine sınırlar yaklaşık"
+    if best["drift"] >= .07:
+        detail += ", piksel değişimine hassas"
+    reason = f"{len(runs)} iz, iki kalıcı yan kenar, {detail}. Fiziksel dikliği kontrol edin."
     points = tuple(tuple((p / [scale[0], scale[1], 1]).tolist()) for p in vps)
-    return CalibrationSuggestion(original, confidence, reason, len(runs), edges, tuple(runs),
-                                 points, frames, fps)
+    return CalibrationSuggestion(original, confidence, reason, len(runs), best["lines"], runs, points, **stats)
 
 
 def _new_tracker(weights):
@@ -352,10 +476,12 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
         scale = scaled / size
         length = min(MAX_FRAMES, max(30, round(3 * fps)))
         count = max(0, reader.frame_count)
+        if 20 <= count < 2 * length:
+            length = count // 2
         windows = min(MAX_WINDOWS, max(1, count // length))
         starts = np.linspace(0, max(0, count - length), windows, dtype=int)
         budget = min(count or length, length * windows)
-        traces, samples = [], []
+        traces, windows_seen = [], []
         frames = 0
         first = None
         proposal = CalibrationSuggestion(reason="Video okunamadı.")
@@ -363,7 +489,7 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
             if should_stop():
                 return None
             tracker = tracker_factory(weights)
-            history = {}
+            history, samples = {}, []
             for idx, frame in reader.read_frames(start_frame=int(start), max_frames=length):
                 if should_stop():
                     return None
@@ -382,7 +508,8 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
                 for obj in vehicles:
                     x1, y1, x2, y2 = np.array(obj.bbox) * np.tile(scale, 2)
                     if sample:
-                        cv2.rectangle(mask, (int(x1)-5, int(y1)-5), (int(x2)+5, int(y2)+5), 0, -1)
+                        pad = max(5, int(.10 * max(x2-x1, y2-y1)))
+                        cv2.rectangle(mask, (int(x1)-pad, int(y1)-pad), (int(x2)+pad, int(y2)+pad), 0, -1)
                     if min(x1, y1, scaled[0]-x2, scaled[1]-y2) < 2 or x2-x1 < 10:
                         continue
                     history.setdefault(obj.track_id, []).append(
@@ -397,13 +524,19 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
                     # Ignore saturated graphics and signs for edge extraction.
                     chroma = np.ptp(small, axis=2)
                     mask[cv2.dilate(chroma, np.ones((5, 5), np.uint8)) > 65] = 0
-                    samples.append(_segments(gray, mask))
+                    samples.append(_edge_sample(gray, mask))
             del tracker
             if should_stop():
                 return None
             traces.extend(_tracks(history))
-            traces.sort(key=lambda t: -len(t))
-            proposal = _propose(traces, _persistent(samples), scaled, scale, frames, fps)
+            if not samples:
+                continue
+            windows_seen.append(_window(samples))
+            if len(windows_seen) < 2:
+                proposal = CalibrationSuggestion(reason="İki ayrı zaman penceresi gerekli.", frames=frames, fps=fps)
+                continue
+            segments, evidence = _persistent(windows_seen)
+            proposal = _propose(_distinct(traces), segments, scaled, scale, frames, fps, evidence=evidence)
             if proposal.confidence in ("Orta", "Yüksek") and proposal.tracks >= 3:
                 break
         return None if should_stop() else proposal
