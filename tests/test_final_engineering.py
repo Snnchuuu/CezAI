@@ -107,3 +107,31 @@ def test_archive_bulk_loads_video_names():
     for row in rows:
         assert row.video_filename == (str(row.track_id) if row.video_id else "Video bilgisi yok")
     engine.dispose()
+
+
+def test_extrapolated_cache_cannot_record(real_analysis_fixture, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from cezai.ui.calibration_cache import CalibrationCache
+    from cezai.vision.auto_calibration import CalibrationSuggestion
+    from src.database.models import VideoORM, VehicleORM, ViolationORM
+
+    f = real_analysis_fixture
+    monkeypatch.setenv("CEZAI_CACHE_DIR", str(tmp_path / "cache"))
+    q = ((35, 35), (65, 35), (65, 65), (35, 65))
+    meta = SimpleNamespace(width=100, height=100, fps=30, frame_count=4)
+
+    def cache():
+        return CalibrationCache(str(f.path), f.path, meta, lambda: False)
+
+    saved = cache()
+    saved.ai = CalibrationSuggestion(q)
+    saved.user = ReferenceCalibration(str(f.path), 100, 100, q, 10, 10, bounds=(-10, -10, 20, 20))
+    saved.save()
+    loaded = cache()
+    assert loaded.read() and loaded.user.status == "Tahmini"
+    run = f.service.prepare(f.owner, str(f.path), loaded.user)
+    assert run.pipeline.preview_only and run.evidence is None
+    assert not any(frame.violations for frame in run.run(should_stop=lambda: False))
+    assert not f.plates
+    with f.sessions() as db:
+        assert not any(db.query(t).count() for t in (VideoORM, VehicleORM, ViolationORM))

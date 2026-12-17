@@ -63,6 +63,10 @@ class CalibrationCanvas(QWidget):
                     painter.drawEllipse((polygon[i]+polygon[(i+1)%4])/2, 6, 6)
             for index, label in enumerate(("Genişlik", "Uzunluk")):
                 mid = (polygon[index] + polygon[index + 1]) / 2
+                # Leave the hit target at the midpoint unobstructed.
+                if self.dynamic:
+                    mid += (QPointF(0, -22 if mid.y() >= 34 else 22) if index == 0
+                            else QPointF(48 if mid.x() + 86 <= self.width() else -48, 0))
                 rect = QRectF(max(0, min(mid.x() - 38, self.width() - 76)),
                               max(0, min(mid.y() - 12, self.height() - 24)), 76, 24)
                 painter.fillRect(rect, QColor("#14233b"))
@@ -169,7 +173,7 @@ class CalibrationView(QWidget):
         self.advanced = QPushButton("Gelişmiş Kalibrasyon")
         self.advanced.setCheckable(True)
         self.keep = QCheckBox("Perspektifi koru  ⓘ")
-        self.keep.setToolTip("Alanı yol perspektifinde düzenler. Kapatırsanız köşeler serbestleşir ve değişiklik ölçüleri sıfırlar.")
+        self.keep.setToolTip("Köşeleri yol perspektifinde tutar. Referanstan çok uzak alanlarda kayıt kapanır. Serbest düzenleme ölçüleri sıfırlar.")
         self.advanced.setToolTip("Koordinatları, fiziksel referansları ve ölçü kaynaklarını gösterir.")
         self.editButton.setToolTip("Seçili köşeye X ve Y piksel değerlerini uygular. Ölçek sıfırlanır.")
         self.pickButton.setToolTip("Gerçek uzaklığını bildiğiniz iki yol noktası seçin.")
@@ -308,9 +312,12 @@ class CalibrationView(QWidget):
             return
         if self.data is not None:
             self._invalidate()
+        crossing = extrapolated(self.anchor, self.canvas.dynamic) != extrapolated(self.anchor, bounds)
         self.canvas.dynamic = bounds
         self.canvas.points = projected
         self._fill_dimensions(self._active_scale(bounds))
+        if crossing:
+            self._refresh()
         if not self.applyButton.isEnabled():
             self.set_status("Eksik ölçüyü aktif alan için girin.")
         self.last_bounds = bounds
@@ -601,7 +608,9 @@ class CalibrationView(QWidget):
 
     def set_status(self, message: str, error: bool = False) -> None:
         self.calibrationStatus.setText(message)
-        self.calibrationStatus.setStyleSheet("color: #ff8798;" if error else "color: #8fb8e8;")
+        style = "color: #ff8798;" if error else "color: #8fb8e8;"
+        if self.calibrationStatus.styleSheet() != style:
+            self.calibrationStatus.setStyleSheet(style)
 
     def _editable(self) -> bool:
         return not self._locked and self._permission_check()
