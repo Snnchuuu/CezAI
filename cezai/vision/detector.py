@@ -8,9 +8,7 @@ This module provides the `VehicleDetector` class for vehicle detection and the `
 from dataclasses import dataclass
 from typing import Optional, List, Tuple
 import numpy as np
-from ultralytics import YOLO
 import cv2
-import torch
 
 @dataclass
 class Detection:
@@ -50,6 +48,10 @@ class VehicleDetector:
             confidence_threshold: float = 0.40, # Confidence threshold for filtering detections
             device: Optional[str] = None  # Device to run the model on (e.g., 'cpu', 'cuda:0'). If None, it will automatically select the best available device.
     ):
+        # Keep the login screen independent of model initialization.
+        import torch
+        from ultralytics import YOLO
+
         self.model = YOLO(model_name)
         self.confidence_threshold = confidence_threshold
 

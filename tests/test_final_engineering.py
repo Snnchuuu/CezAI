@@ -70,3 +70,40 @@ def test_bgr_buffer_detached_and_selection_tracks_id():
         assert not table.selectedItems()
     finally:
         radar.close()
+
+
+def test_archive_bulk_loads_video_names():
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import Session
+    from cezai.ui.archive import ArchiveService
+    from src.database.models import Base, VideoORM, VehicleORM, ViolationORM
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        for i in range(1, 503):
+            db.add(VideoORM(id=i, filename=str(i)))
+            db.add(VehicleORM(id=i, video_id=i, track_id=i))
+            db.add(ViolationORM(vehicle_id=i))
+
+        db.add(VehicleORM(id=503, track_id=503))
+        db.add(ViolationORM(vehicle_id=503))
+        db.commit()
+
+    class Access:
+        def session_scope(self):
+            return Session(engine)
+
+        def validate_session(self, *args):
+            pass
+
+        validate_in_session = validate_session
+
+    queries = []
+    event.listen(engine, "before_cursor_execute", lambda *args: queries.append(1))
+    rows = ArchiveService(Access()).query(None, limit=None)
+    assert len(queries) == 3
+    assert len(rows) == 503
+    for row in rows:
+        assert row.video_filename == (str(row.track_id) if row.video_id else "Video bilgisi yok")
+    engine.dispose()

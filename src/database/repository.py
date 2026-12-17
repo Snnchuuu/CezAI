@@ -1,5 +1,7 @@
 from datetime import datetime
 
+from sqlalchemy.orm import contains_eager
+
 from src.database.models import SystemSettingsORM, UserORM, VehicleORM, VideoORM, ViolationORM
 from src.database.security import hash_password, verify_password
 
@@ -161,7 +163,8 @@ class SqlAlchemyViolationRepository:
 
     def search_violations(self, plate_number="", start_date=None, end_date=None, *, limit=500):
         """Combined archive filters, bounded at the database query level."""
-        query = self.session.query(ViolationORM).join(VehicleORM)
+        query = (self.session.query(ViolationORM).join(VehicleORM)
+                 .options(contains_eager(ViolationORM.vehicle)))
         if plate_number:
             query = query.filter(VehicleORM.plate_number.ilike(f"%{plate_number}%"))
         if start_date is not None:

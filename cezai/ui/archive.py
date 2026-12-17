@@ -7,7 +7,7 @@ from sqlalchemy import text
 from src.database.models import ViolationORM, VehicleORM, VideoORM
 from cezai.ui.activity import archive_operation
 
-from src.database.repository import SqlAlchemyViolationRepository, VideoRepository
+from src.database.repository import SqlAlchemyViolationRepository
 
 
 @dataclass(frozen=True)
@@ -99,15 +99,17 @@ class ArchiveService:
         with self.auth.session_scope() as session:
             self.auth.validate_in_session(session, identity, permission)
             records = SqlAlchemyViolationRepository(session).search_violations(plate.strip(), start, end, limit=limit)
+            video_ids = sorted({r.vehicle.video_id for r in records if r.vehicle.video_id is not None})
             videos, rows = {}, []
+            # Reports can exceed the SQLite parameter limit.
+            for start_index in range(0, len(video_ids), 500):
+                batch = video_ids[start_index:start_index+500]
+                videos.update(session.query(VideoORM.id, VideoORM.filename).filter(VideoORM.id.in_(batch)).all())
             for record in records:
                 vehicle = record.vehicle
                 video_id = vehicle.video_id
-                if video_id not in videos:
-                    video = VideoRepository(session).get_by_id(video_id) if video_id is not None else None
-                    videos[video_id] = video.filename if video is not None else "Video bilgisi yok"
                 rows.append(ArchivedViolation(
-                    record.id, record.timestamp, video_id, videos[video_id], vehicle.vehicle_type,
+                    record.id, record.timestamp, video_id, videos.get(video_id, "Video bilgisi yok"), vehicle.vehicle_type,
                     vehicle.track_id, vehicle.plate_number, record.speed, record.speed_limit,
                     record.fine_amount, record.penalty_points, record.evidence_image_path,
                 ))
