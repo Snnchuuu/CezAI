@@ -29,7 +29,7 @@ class TrackedVehicle:
 
 
 class VehicleTracker:
-    """Vehicle Tracker using the SORT algorithm for tracking vehicles across video frames."""
+    """Vehicle Tracker using the configured Ultralytics tracker for tracking vehicles across video frames."""
 
     def __init__(
             self,
@@ -84,6 +84,8 @@ class VehicleTracker:
             )
             tracks.append(track)
 
+            if self.trail_length <= 0:
+                continue
             history = self.tracks_history.setdefault(track_id, [])
             history.append(tuple(map(int, track.bottom_center)))
             if len(history) > self.trail_length:

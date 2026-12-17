@@ -3,7 +3,6 @@
 from pathlib import Path
 from time import perf_counter
 
-import cv2
 import numpy as np
 from PyQt6 import uic
 from PyQt6.QtCore import QEvent, Qt, QPointF, QRectF
@@ -22,9 +21,9 @@ def bgr_to_qimage(frame: np.ndarray) -> QImage:
     """The returned QImage owns its storage, including for strided input arrays."""
     if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3 or not frame.size:
         raise ValueError("Önizleme için boş olmayan uint8 BGR görüntüsü gerekiyor.")
-    rgb = cv2.cvtColor(np.ascontiguousarray(frame), cv2.COLOR_BGR2RGB)
-    height, width = rgb.shape[:2]
-    return QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
+    bgr = np.ascontiguousarray(frame)
+    height, width = bgr.shape[:2]
+    return QImage(bgr.data, width, height, bgr.strides[0], QImage.Format.Format_BGR888).copy()
 
 
 class RadarView(QWidget):
@@ -141,11 +140,16 @@ class RadarView(QWidget):
     @staticmethod
     def _row(table, row: int, values, color: str | None = None) -> None:
         for column, value in enumerate(values):
-            item = QTableWidgetItem(str(value))
-            item.setToolTip(str(value))
-            if color:
+            item = table.item(row, column)
+            if item is None:
+                item = QTableWidgetItem()
+                table.setItem(row, column, item)
+            text = str(value)
+            if item.text() != text:
+                item.setText(text)
+                item.setToolTip(text)
+            if color and item.foreground().color() != QColor(color):
                 item.setForeground(QColor(color))
-            table.setItem(row, column, item)
 
     def reset(self) -> None:
         self._image = None
@@ -178,7 +182,6 @@ class RadarView(QWidget):
         if self._preview_started is None:
             self._preview_started = now
         self._preview_count += 1
-        self._last_result = result
         self._update_metrics(now)
         self._populate_vehicle_rows(result)
 
@@ -187,7 +190,16 @@ class RadarView(QWidget):
         self.vehicleCount.setText(str(len(observations)))
         limits = sorted({observation.speed_limit for observation in result.vehicles})
         self.limitValue.setText(" / ".join(f"{value:g}" for value in limits) + " km/sa" if limits else "—")
-        self.vehicleTable.setRowCount(len(observations))
+        table = self.vehicleTable
+        selected = table.item(table.currentRow(), 0) if table.selectedItems() else None
+        selected_id = selected.text() if selected else None
+        table.setRowCount(len(observations))
+        if selected_id is not None:
+            index = next((i for i, o in enumerate(observations) if str(o.track_id) == selected_id), None)
+            if index is None:
+                table.clearSelection()
+            elif index != table.currentRow():
+                table.selectRow(index)
         names = {"car": "Otomobil", "truck": "Kamyon", "bus": "Otobüs", "motorcycle": "Motosiklet"}
         for row, observation in enumerate(observations):
             measurement = observation.measurement
@@ -205,8 +217,10 @@ class RadarView(QWidget):
             ), color)
 
     def _visible_observations(self, result):
-        return tuple(o for o in result.vehicles if not self.onlyROI.isChecked() or (
-            o.inside_measurement_area is not False and o.measurement.reason != 'outside_measurement_area'))
+        if not self.onlyROI.isChecked():
+            return result.vehicles
+        return tuple(o for o in result.vehicles if o.inside_measurement_area is not False
+                     and o.measurement.reason != 'outside_measurement_area')
 
     def _render_presentation(self):
         # Render only the bounded preview. Original frames/evidence are never modified.
@@ -241,17 +255,17 @@ class RadarView(QWidget):
     def _update_metrics(self, now, *, force=False):
         if self._last_result is None:
             return
-        if not force and self._last_metrics_update is not None and now - self._last_metrics_update < .5:
-            return
-        self._last_metrics_update = now
         result = self._last_result
-        source = f"{result.source_fps:.2f}" if result.source_fps is not None else "—"
-        analysis = (f"{result.processed_frames / result.analysis_seconds:.2f}"
-                    if result.processed_frames > 0 and result.analysis_seconds > 0 else "—")
-        elapsed = now - self._preview_started
-        preview = f"{(self._preview_count - 1) / elapsed:.2f}" if elapsed > 0 and self._preview_count > 1 else "—"
-        text = (f"Kaynak video FPS: {source} · Analiz FPS: {analysis} · Önizleme FPS: {preview}"
-                f" · Kare {result.frame_idx} · {result.video_time_seconds:.1f} sn")
+        if force or self._last_metrics_update is None or now - self._last_metrics_update >= .5:
+            self._last_metrics_update = now
+            source = f"{result.source_fps:.2f}" if result.source_fps is not None else "—"
+            analysis = (f"{result.processed_frames / result.analysis_seconds:.2f}"
+                        if result.processed_frames > 0 and result.analysis_seconds > 0 else "—")
+            elapsed = now - self._preview_started
+            preview = f"{(self._preview_count - 1) / elapsed:.2f}" if elapsed > 0 and self._preview_count > 1 else "—"
+            self._fps_text = (f"Kaynak video FPS: {source} · Analiz FPS: {analysis} · "
+                              f"Önizleme FPS: {preview}")
+        text = f"{self._fps_text} · Kare {result.frame_idx} · {result.video_time_seconds:.1f} sn"
         self.previewMeta.setText(text.replace(".", ","))
 
     def finish_metrics(self):

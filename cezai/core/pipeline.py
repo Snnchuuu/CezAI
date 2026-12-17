@@ -286,28 +286,26 @@ class VideoPipeline:
                             last_display[track.track_id] = vehicle.speed
                         else:
                             measurement = SpeedMeasurement(None, False, False, "invalid_speed")
+                    limit = vehicle.get_speed_limit()
+                    result = None
+                    if not self.preview_only and measurement.penalty_eligible:
+                        result = self.strategy.calculate_details(vehicle.speed, limit)
+                    penalizable = result is not None and result.is_penalizable
                     observations.append(VehicleObservation(
-                        vehicle.track_id, vehicle.vehicle_type,
-                        vehicle.license_plate,
-                        vehicle.get_speed_limit(), measurement,
-                        inside,
-                        not self.preview_only and measurement.penalty_eligible and self.strategy.calculate_details(
-                            vehicle.speed, vehicle.get_speed_limit()).is_penalizable,
+                        vehicle.track_id, vehicle.vehicle_type, vehicle.license_plate,
+                        limit, measurement, inside, penalizable,
                         tuple(float(v) / frame.shape[1 if n % 2 == 0 else 0]
                               for n, v in enumerate(track.bbox)),
                     ))
-                    if self.preview_only or not measurement.penalty_eligible or track.track_id in notified:
-                        continue
-                    result = self.strategy.calculate_details(vehicle.speed, vehicle.get_speed_limit())
-                    if not result.is_penalizable:
+                    if not penalizable or track.track_id in notified:
                         continue
                     event = ViolationEvent(
                         track_id=vehicle.track_id, vehicle_type=vehicle.vehicle_type,
-                        speed=vehicle.speed, speed_limit=vehicle.get_speed_limit(),
+                        speed=vehicle.speed, speed_limit=limit,
                         fine_amount=result.fine_amount, penalty_points=result.penalty_points,
                         video_id=self.video_id,
                         license_plate=vehicle.license_plate,
-                        evidence_frame=_marked_evidence(frame, track, vehicle.speed, vehicle.get_speed_limit()),
+                        evidence_frame=_marked_evidence(frame, track, vehicle.speed, limit),
                         timestamp=self.clock(),
                     )
                     if self.evidence_writer is not None:

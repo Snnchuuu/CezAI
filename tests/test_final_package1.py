@@ -137,7 +137,8 @@ def test_source_analysis_preview_rates_are_distinct_and_label_is_throttled(monke
         assert "Kaynak video FPS: 25,00" in first and "Analiz FPS: 10,00" in first
         now[0]=100.2
         view.show_frame(FrameResult(550,22,frame,(),(),25,200,20))
-        assert view.previewMeta.text()==first
+        assert view.previewMeta.text().split(" · Kare")[0] == first.split(" · Kare")[0]
+        assert "Kare 550 · 22,0 sn" in view.previewMeta.text()
         now[0]=100.6
         view.show_frame(FrameResult(700,28,frame,(),(),25,300,30))
         assert "Önizleme FPS: 3,33" in view.previewMeta.text()

@@ -209,7 +209,7 @@ class RealAnalysisService:
             reader.release()
         # Fresh model/tracker and OCR per run. Absolute existing paths prevent downloads.
         tracker = self.tracker_factory() if self.tracker_factory else VehicleTracker(
-            detector=load_inference(lambda device: VehicleDetector(str(self.resources.vehicle_weights), device=device)))
+            trail_length=0, detector=load_inference(lambda device: VehicleDetector(str(self.resources.vehicle_weights), device=device)))
         options = configuration.pipeline_options()
         if self.measurement_factory is not None:
             options["measurement_factory"] = self.measurement_factory

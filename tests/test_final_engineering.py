@@ -42,3 +42,31 @@ def test_outlying_recording_gate():
     for invalid in [(0, 0, np.nan, 1), (0, 0, 1000, 1), (2, 2, 1, 1)]:
         with pytest.raises(ValueError):
             project_area(ref, invalid)
+
+
+def test_bgr_buffer_detached_and_selection_tracks_id():
+    from cezai.core.pipeline import FrameResult, VehicleObservation
+    from cezai.ui.radar_view import RadarView, bgr_to_qimage
+    from cezai.vision.speed_estimator import SpeedMeasurement
+
+    frame = np.zeros((10, 15, 3), np.uint8)
+    frame[0, 0] = (7, 29, 251)
+    image = bgr_to_qimage(frame[:, ::2])
+    frame.fill(0)
+    assert image.pixelColor(0, 0).getRgb() == (251, 29, 7, 255)
+    rows = tuple(VehicleObservation(i, "car", None, 70,
+                 SpeedMeasurement(60., True, True, "ok"), True, False, None) for i in (1, 2))
+    result = FrameResult(1, 0., frame, rows, (), 25, 100, 10)
+    radar = RadarView()
+    try:
+        radar.show_frame(result)
+        table = radar.vehicleTable
+        cell = table.item(0, 0)
+        table.selectRow(0)
+        radar.show_frame(replace(result, vehicles=rows[::-1]))
+        assert table.item(0, 0) is cell and cell.text() == "2"
+        assert table.currentRow() == 1 and table.selectedItems()[0].text() == "1"
+        radar.show_frame(replace(result, vehicles=rows[1:]))
+        assert not table.selectedItems()
+    finally:
+        radar.close()

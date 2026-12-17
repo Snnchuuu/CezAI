@@ -478,7 +478,7 @@ def load_inference(factory):
 def _new_tracker(weights):
     if not Path(weights).is_file():
         raise FileNotFoundError("Yerel araç modeli bulunamadı.")
-    return VehicleTracker(detector=load_inference(lambda device: VehicleDetector(str(Path(weights).resolve()), device=device)))
+    return VehicleTracker(trail_length=0, detector=load_inference(lambda device: VehicleDetector(str(Path(weights).resolve()), device=device)))
 
 
 def suggest_calibration(path, weights, *, should_stop, progress=lambda done, total: None,
@@ -493,6 +493,7 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
             return CalibrationSuggestion(reason="Video boyutu veya kare hızı geçersiz.")
         scaled = np.rint(size * DIAGONAL / np.linalg.norm(size)).astype(int)
         scale = scaled / size
+        box_scale = np.tile(scale, 2)
         length = min(MAX_FRAMES, max(30, round(3 * fps)))
         count = max(0, reader.frame_count)
         if 20 <= count < 2 * length:
@@ -528,7 +529,7 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
                         backgrounds.append(gray)
                     mask = np.full_like(gray, 255)
                 for obj in vehicles:
-                    x1, y1, x2, y2 = np.array(obj.bbox) * np.tile(scale, 2)
+                    x1, y1, x2, y2 = np.array(obj.bbox) * box_scale
                     if sample:
                         pad = max(5, int(.10 * max(x2-x1, y2-y1)))
                         cv2.rectangle(mask, (int(x1)-pad, int(y1)-pad), (int(x2)+pad, int(y2)+pad), 0, -1)
