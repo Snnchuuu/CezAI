@@ -12,18 +12,24 @@ function Assert-Success {
 
 $python = Join-Path $project ".venv\Scripts\python.exe"
 
-Write-Host "[CezAI] Checking environment..."
+Write-Host "[CezAI] Ortam kontrol ediliyor..."
+if (-not (Test-Path ".\models\plate_best.pt" -PathType Leaf)) {
+    throw "Ekip modeli eksik: models/plate_best.pt"
+}
 
 if (-not (Test-Path $python)) {
+    if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
+        throw "Python Launcher bulunamadi. Python 3.12 x64 ve py kurun."
+    }
     py -3.12 -c "import struct; assert struct.calcsize('P') == 8"
-    Assert-Success "Python 3.12 x64 is required."
+    Assert-Success "Python 3.12 x64 gerekli."
 
     py -3.12 -m venv .venv
-    Assert-Success "Virtual environment creation failed."
+    Assert-Success "Sanal ortam kurulamadi."
 }
 
 & $python -c "import sys,struct; assert sys.version_info[:2] == (3,12) and struct.calcsize('P') == 8"
-Assert-Success "Invalid Python environment."
+Assert-Success "Gecersiz Python ortami. Python 3.12 x64 gerekli."
 
 & $python -c "import sys,importlib.metadata as m; versions={d.metadata['Name'].lower():d.version.split('+')[0] for d in m.distributions()}; sys.exit(0 if versions.get('torch')=='2.11.0' and versions.get('torchvision')=='0.26.0' else 1)" 2>$null
 
@@ -47,20 +53,16 @@ if ($LASTEXITCODE -ne 0) {
         torch==2.11.0 torchvision==0.26.0 `
         --index-url $index
 
-    Assert-Success "PyTorch installation failed."
+    Assert-Success "PyTorch kurulumu basarisiz."
 }
 
 Write-Host "[CezAI] Checking dependencies..."
 
 & $python -m pip install -r requirements.txt
-Assert-Success "Dependency installation failed."
+Assert-Success "Paket kurulumu basarisiz."
 
 & $python -m pip check
-Assert-Success "Dependency validation failed."
-
-if (-not (Test-Path ".\models\plate_best.pt")) {
-    throw "Missing team model: models/plate_best.pt"
-}
+Assert-Success "Paketler uyumsuz."
 
 if (-not (Test-Path ".\models\yolov8n.pt")) {
     Write-Host "[CezAI] Downloading YOLO model..."
@@ -69,7 +71,7 @@ if (-not (Test-Path ".\models\yolov8n.pt")) {
 
     try {
         & $python -c "from ultralytics import YOLO; YOLO('yolov8n.pt')"
-        Assert-Success "YOLO download failed."
+        Assert-Success "YOLO indirilemedi."
     }
     finally {
         Pop-Location
@@ -79,11 +81,11 @@ if (-not (Test-Path ".\models\yolov8n.pt")) {
 Write-Host "[CezAI] Checking EasyOCR models..."
 
 & $python -c "import easyocr; easyocr.Reader(['en'], gpu=False, download_enabled=True)"
-Assert-Success "EasyOCR preparation failed."
+Assert-Success "EasyOCR hazirlanamadi."
 
 Write-Host "[CezAI] Checking main application..."
 
 & $python -c "import torch,cv2,easyocr,ultralytics,sqlalchemy,bcrypt,fpdf,openpyxl; from PyQt6.QtWidgets import QApplication; from ultralytics import YOLO; YOLO('models/yolov8n.pt'); YOLO('models/plate_best.pt'); print('CUDA available:', torch.cuda.is_available())"
-Assert-Success "Application validation failed."
+Assert-Success "Uygulama kontrolu basarisiz."
 
 Write-Host "[CezAI] Setup completed." -ForegroundColor Green

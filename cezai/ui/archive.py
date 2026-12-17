@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from sqlalchemy import text
 from src.database.models import ViolationORM, VehicleORM, VideoORM
 from cezai.ui.activity import archive_operation

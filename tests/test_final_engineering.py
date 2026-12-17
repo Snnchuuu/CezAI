@@ -135,3 +135,17 @@ def test_extrapolated_cache_cannot_record(real_analysis_fixture, monkeypatch, tm
     assert not f.plates
     with f.sessions() as db:
         assert not any(db.query(t).count() for t in (VideoORM, VehicleORM, ViolationORM))
+
+
+def test_projection_pole_and_camera_horizon():
+    q = ((450, 300), (550, 300), (700, 600), (300, 600))
+    plane = GeometryPlane(q, 1000, 1000, ScaleSolution(None, None, "Belirlenemedi"))
+    h = np.asarray(plane.inverse)
+    pole = -h[2, 2] / h[2, 1]
+    with pytest.raises(ValueError, match="Ufuk"):
+        project_area(plane, (0., 0., 1., pole))
+    # A single mouse event may jump past the vanishing line.
+    bounds, points = bounded_drag(plane, plane.bounds, 4, (500, 300), (500, 0))
+    assert bounds[1] < 0
+    assert 200 < points[0][1] < 300
+    assert np.isfinite(points).all()
