@@ -4,7 +4,7 @@ from pathlib import Path
 from dataclasses import replace
 from PyQt6.QtWidgets import QCheckBox, QMenu
 from cezai.ui.calibration_cache import CalibrationCache
-from cezai.ui.physical_scale import drag_bounds, project_area
+from cezai.ui.physical_scale import drag_bounds, project_area, GeometryPlane, extent
 
 from PyQt6 import uic
 from PyQt6.QtCore import QLocale, QPointF, QRectF, Qt, pyqtSignal, pyqtSlot
@@ -23,6 +23,7 @@ from cezai.vision.video_reader import VideoReader
 
 
 class CalibrationCanvas(QWidget):
+    drag_finished = pyqtSignal()
     point_selected = pyqtSignal(float, float)
     point_moved = pyqtSignal(int, float, float)
     outside_clicked = pyqtSignal()
@@ -128,6 +129,8 @@ class CalibrationCanvas(QWidget):
             self.point_moved.emit(self._drag, *p)
 
     def mouseReleaseEvent(self, event):
+        if self._drag is not None:
+            self.drag_finished.emit()
         self._drag = None
 
 
@@ -150,7 +153,19 @@ class CalibrationView(QWidget):
         self.anchor = None
         self.advanced = QPushButton("Gelişmiş Kalibrasyon")
         self.advanced.setCheckable(True)
-        self.keep = QCheckBox("Perspektifi koru")
+        self.keep = QCheckBox("Perspektifi koru  ⓘ")
+        self.keep.setToolTip("Alanı yol perspektifinde düzenler. Kapatırsanız köşeler serbestleşir ve değişiklik ölçüleri sıfırlar.")
+        self.advanced.setToolTip("Koordinatları, fiziksel referansları ve ölçü kaynaklarını gösterir.")
+        self.editButton.setToolTip("Seçili köşeye X ve Y piksel değerlerini uygular. Ölçek sıfırlanır.")
+        self.pickButton.setToolTip("Gerçek uzaklığını bildiğiniz iki yol noktası seçin.")
+        self.removeButton.setToolTip("Seçili mesafeyi kaldırır ve kalan referanslarla ölçüleri yeniden hesaplar.")
+        self.changeButton.setToolTip("Seçili mesafenin değerini ve kaynağını düzenler.")
+        self.suggestButton.setToolTip("AI önerisini yeniden hesaplar. Son uygulanan kalibrasyonu korur.")
+        self.manualSource.setToolTip("Gerçek ölçü için bilinen bir mesafe girin. Tahminler yalnızca kayıtsız önizleme açar.")
+        self.clearButton.setToolTip("Ekrandaki noktaları ve ölçüleri temizler. Kayıtlı kalibrasyon korunur.")
+        for spin in (self.widthInput,self.lengthInput):
+            spin.setSpecialValueText("Belirlenemedi")
+            spin.setToolTip("Ekrandaki aktif alanın metre cinsinden ölçüsünü girin.")
         self.keep.setChecked(True)
         self.actionLayout.addWidget(self.keep)
         self.actionLayout.addWidget(self.advanced)
@@ -160,6 +175,7 @@ class CalibrationView(QWidget):
         self.suggestLayout.addWidget(self.historyButton)
         self.history = QMenu(self)
         self.historyButton.setMenu(self.history)
+        self.historyButton.setToolTip("İlk AI alanını, önerilen alanı veya son uygulanan kalibrasyonu geri getirir.")
         self.advanced.toggled.connect(self._details)
         self.keep.toggled.connect(self._lock_mode)
         self._details(False)
@@ -202,11 +218,40 @@ class CalibrationView(QWidget):
             self.restore(self.anchor, self.last_bounds)
         elif self.data:
             self.restore(self.data)
-        elif len(self.canvas.points) == 4 and self.widthInput.value() and self.lengthInput.value():
-            self.apply()
+        else:
+            self._plane(self.automatic or self.solution)
         self._refresh()
 
+    def _plane(self, solution=None):
+        if len(self.canvas.points) != 4 or not self.keep.isChecked():
+            return
+        try:
+            self.anchor = GeometryPlane(tuple(self.canvas.points), self.canvas.image.width(),
+                                        self.canvas.image.height(), solution or ScaleSolution(
+                                            self.widthInput.value() or None, self.lengthInput.value() or None,
+                                            "Belirlenemedi"))
+            self.canvas.dynamic = self.last_bounds = self.anchor.bounds
+        except (ValueError, CalibrationError):
+            self.anchor = self.canvas.dynamic = None
+
+    def _active_scale(self, bounds):
+        if isinstance(self.anchor, GeometryPlane):
+            return self.anchor.active(bounds)
+        w,l = extent(self.anchor)
+        s = self.anchor.solution
+        x,y,r,b = bounds
+        return replace(s,width_m=r-x,length_m=b-y,
+                       width_range=tuple(v*(r-x)/w for v in s.width_range),
+                       length_range=tuple(v*(b-y)/l for v in s.length_range))
+
     def restore(self, ref, bounds=None):
+        if isinstance(ref, GeometryPlane):
+            self.anchor = ref
+            self.canvas.dynamic = self.last_bounds = bounds or ref.bounds
+            self.canvas.points = project_area(ref,self.canvas.dynamic)
+            self._fill_dimensions(ref.active(self.canvas.dynamic))
+            self._refresh()
+            return
         self.anchor = ref
         self.last_bounds = bounds or ref.bounds
         self.geometryLabel.setText(f"Geometri güveni: {ref.geometry_confidence}")
@@ -230,7 +275,7 @@ class CalibrationView(QWidget):
         if self.keep.isChecked():
             self.canvas.dynamic = area
         self.canvas.points = project_area(ref, area) if bounds or ref.bounds else ref.source_points
-        self._fill_dimensions(replace(ref.solution, width_m=area[2]-area[0], length_m=area[3]-area[1]))
+        self._fill_dimensions(self._active_scale(area))
         self._refresh()
 
     def _drag_point(self, index, x, y):
@@ -248,15 +293,18 @@ class CalibrationView(QWidget):
             self._invalidate()
         self.canvas.dynamic = bounds
         self.canvas.points = projected
-        self._fill_dimensions(replace(self.anchor.solution, width_m=bounds[2]-bounds[0],
-                                      length_m=bounds[3]-bounds[1]))
+        self._fill_dimensions(self._active_scale(bounds))
+        if not self.applyButton.isEnabled():
+            self.set_status("Eksik ölçüyü aktif alan için girin.")
+        self.last_bounds = bounds
         self._sync_coordinates()
         self.pointsLabel.setText(" · ".join(f"{x:.1f}, {y:.1f}" for x,y in projected))
         self.canvas.update()
-        outside = (min(bounds[:2]) < 0 or bounds[2] > self.anchor.target_width_m
-                   or bounds[3] > self.anchor.target_length_m)
+        w,l = extent(self.anchor)
+        outside = min(bounds[:2]) < 0 or bounds[2] > w or bounds[3] > l
         self.set_status("Referans dışında. Yol düzleminin devamını kontrol edin." if outside
-                        else "Perspektif korunuyor. Alanı uygulayın.")
+                        else "Perspektif korunuyor. Alanı uygulayın." if self.applyButton.isEnabled()
+                        else "Eksik ölçüyü aktif alan için girin.")
 
     def _build_references(self):
         self.anchor = self.canvas.dynamic = None
@@ -380,6 +428,7 @@ class CalibrationView(QWidget):
         if refs:
             self.referenceList.setCurrentIndex(len(refs)-1)
         self._fill_dimensions(result)
+        self._plane(result)
         self._refresh()
         if problem:
             self.set_status(problem, True)
@@ -396,6 +445,10 @@ class CalibrationView(QWidget):
             self.set_status("Ölçek mesafelerden hesaplandı. Yolun düz ve dörtgenin gerçekte dikdörtgen olduğunu kontrol edin.")
 
     def _fill_dimensions(self, result):
+        if result:
+            ranges = " · ".join(f"{name} {v[0]:.2f}–{v[1]:.2f} m" for name,v in
+                                (("G",result.width_range),("U",result.length_range)) if v)
+            self.scaleLabel.setToolTip(result.details+" "+ranges)
         for spin, value in ((self.widthInput, result.width_m if result else None),
                             (self.lengthInput, result.length_m if result else None)):
             spin.blockSignals(True)
@@ -454,6 +507,10 @@ class CalibrationView(QWidget):
                 self.restore(ref)
         else:
             self.set_status("Geometri önerildi. Gerçek ölçüleri girin veya mesafe ekleyin.")
+        if not self.anchor:
+            self._plane(estimate)
+            if estimate and estimate.status != "Çelişkili":
+                self.set_status("Alanı düzenleyebilir, eksik ölçüyü aktif alan için girebilirsiniz.")
         self._refresh()
 
     def _sync_coordinates(self):
@@ -487,6 +544,7 @@ class CalibrationView(QWidget):
         self.canvas.points = points[:index] + ((x, y),) + points[index + 1:]
         self.pointIndex.setCurrentIndex(index)
         self._manual_geometry()
+        self._plane()
         self._invalidate()
         self._refresh()
         self.set_status("Nokta değişti. Ölçüleri yeniden kontrol edin.")
@@ -552,6 +610,10 @@ class CalibrationView(QWidget):
         solved = self.solution is not None
         status = self.solution.status if solved else (
             ("Tahmini" if self.manualSource.currentIndex() else "Gerçek ölçü girişi") if entered else "Belirlenemedi")
+        if isinstance(self.anchor, GeometryPlane) and self.anchor.solution.status == "Çelişkili":
+            status = "Çelişkili"
+        elif not entered and bool(self.widthInput.value()) != bool(self.lengthInput.value()):
+            status = "Kısmi"
         if self.automatic:
             status = self.automatic.status
             if bool(self.automatic.width_m) != bool(self.automatic.length_m):
@@ -565,11 +627,15 @@ class CalibrationView(QWidget):
         self.canvas.setToolTip("Köşe ve kenarlardan boyutlandırın, içeriden taşıyın." if self.canvas.dynamic else "Ölçek belirlenene kadar köşeler serbesttir.")
         self.historyButton.setEnabled(editable)
         self.manualSource.setEnabled(editable and not solved)
-        self.widthInput.setReadOnly(not editable or solved)
-        self.lengthInput.setReadOnly(not editable or solved)
+        self.widthInput.setReadOnly(not editable or bool(solved and
+                                    (self.solution.width_m or self.solution.status == "Çelişkili")))
+        self.lengthInput.setReadOnly(not editable or bool(solved and
+                                     (self.solution.length_m or self.solution.status == "Çelişkili")))
+        self.applyButton.setToolTip("Aktif alanı radar için onaylar." if entered else
+                                    "Önce aktif alanın genişliğini ve uzunluğunu tamamlayın.")
         self.undoButton.setEnabled(editable and bool(self.canvas.points))
         self.clearButton.setEnabled(editable and bool(self.canvas.points))
-        self.applyButton.setEnabled(editable and len(self.canvas.points) == 4 and not self.canvas.picking
+        self.applyButton.setEnabled(editable and status != "Çelişkili" and len(self.canvas.points) == 4 and not self.canvas.picking
                                     and self.widthInput.value() > 0 and self.lengthInput.value() > 0)
         corners = ("üst/uzak sol", "üst/uzak sağ", "alt/yakın sağ", "alt/yakın sol")
         self.pointInstruction.setText(
@@ -600,6 +666,7 @@ class CalibrationView(QWidget):
             self.set_status("Aynı nokta tekrar seçilemez.", True)
             return
         self.canvas.points += ((x, y),)
+        self._plane()
         self._invalidate()
         self.set_status("Noktalar değişti; kalibrasyon henüz uygulanmadı.")
         self._refresh()
@@ -624,15 +691,29 @@ class CalibrationView(QWidget):
 
     @pyqtSlot(float)
     def _measure_changed(self, value: float) -> None:
-        if not self._editable() or self.solution:
+        if not self._editable() or (self.solution and self.sender().isReadOnly()):
             for widget, previous in ((self.widthInput, self._width_value), (self.lengthInput, self._length_value)):
                 widget.blockSignals(True)
                 widget.setValue(previous)
                 widget.blockSignals(False)
             return
-        self.anchor = self.canvas.dynamic = None
+        if isinstance(self.anchor, GeometryPlane) and self.canvas.dynamic:
+            x,y,r,b = self.canvas.dynamic
+            old = self.anchor.solution
+            if self.sender() is self.widthInput:
+                new = replace(old, width_m=value/(r-x) if value else None, width_range=())
+            else:
+                new = replace(old, length_m=value/(b-y) if value else None, length_range=())
+            if old.details:
+                prefix = "Aktif alan için manuel düzeltme · "
+                new = replace(new, details=prefix+old.details.removeprefix(prefix))
+            self.anchor = replace(self.anchor, solution=new)
+            self.scaleLabel.setToolTip(new.details)
+        else:
+            self.anchor = self.canvas.dynamic = None
+            self._plane()
+            self.scaleLabel.setToolTip("")
         self.automatic = None
-        self.scaleLabel.setToolTip("")
         self._width_value, self._length_value = self.widthInput.value(), self.lengthInput.value()
         self._invalidate()
         self.set_status("Ölçüler değişti; yeniden “Kalibrasyonu uygula” seçilmelidir.")
@@ -645,9 +726,30 @@ class CalibrationView(QWidget):
             return
         try:
             result = self.solution
-            if self.canvas.picking or (result and result.status not in ("Tahmini", "Doğrulanmış")):
+            if self.canvas.picking or (result and result.status == "Çelişkili"):
                 raise ValueError("Önce yol referanslarını tamamlayın.")
-            if self.anchor:
+            if isinstance(self.anchor, GeometryPlane):
+                area = self.canvas.dynamic or self.last_bounds
+                if self.canvas.references and result and result.status == "Belirlenemedi":
+                    refs = list(self.canvas.references)
+                    q = self.anchor.source_points
+                    for axis, (known, value) in enumerate(((result.width_m, self.anchor.solution.width_m),
+                                                           (result.length_m, self.anchor.solution.length_m))):
+                        if not known and value:
+                            refs.append(PhysicalReference(q[axis],q[axis+1],value,"Manuel tahmin"))
+                    result = solve_scale(q,refs)
+                    if result.status != "Tahmini":
+                        raise ValueError("Fiziksel referanslar tamamlanmadı.")
+                    self.canvas.references = tuple(refs)
+                    self._replace_references(self.canvas.references)
+                    self._plane(result)
+                if self.canvas.references and result and result.status in ("Doğrulanmış","Tahmini"):
+                    data = ReferenceCalibration(self.video_path,self.anchor.frame_width,self.anchor.frame_height,
+                        self.anchor.source_points,result.width_m,result.length_m,self.canvas.references,
+                        self.confidence,bounds=tuple(a*m for a,m in zip(area,(result.width_m,result.length_m)*2)))
+                else:
+                    data = self.anchor.complete(self.video_path,self.confidence,area,bool(self.manualSource.currentIndex()))
+            elif self.anchor:
                 data = replace(self.anchor, bounds=self.canvas.dynamic or self.last_bounds or ())
             else:
                 data = ReferenceCalibration(

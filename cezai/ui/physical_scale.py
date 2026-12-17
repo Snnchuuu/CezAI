@@ -1,5 +1,5 @@
 """Physical references on an explicitly assumed rectangular road plane."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from uuid import uuid4
 import math
@@ -300,6 +300,21 @@ def _estimate_from_frames(proposal, size, frames):
     lanes = None
     conflict = False
     # FHWA Road Diet Informational Guide, 10–12 ft urban lane scenario.
+    if len(marks) >= 4 and len(periods) >= 2:
+        # Ignore a peripheral shoulder only with repeated lane spacing and
+        # matching boundaries in two disjoint temporal samples.
+        for core in (marks[:-1], marks[1:]):
+            steps = np.diff(core)
+            if (max(abs(steps/np.median(steps)-1)) <= .15 and
+                    abs(core[0]-100) < 20 and abs(core[-1]-300) <= 30 and
+                    min(np.diff(marks)) < .5*np.median(steps) and len(frames) >= 6):
+                groups = [_paint(np.median([cv2.warpPerspective(f, warp, (400,320))
+                                             for f in group], axis=0))[0]
+                          for group in np.array_split(frames, 2)]
+                if all(any(abs(m-x) < 10 for m in group) for group in groups for x in core):
+                    marks = core
+                    notes.append("İki zaman aralığında tekrarlanan eş aralıklı çizgiler")
+                    break
     if len(marks) >= 2:
         pitch = np.median(np.diff(marks))
         n = round(200/pitch)
@@ -340,10 +355,56 @@ def _estimate_from_frames(proposal, size, frames):
     return replace(proposal, scale_estimate=result)
 
 
+@dataclass(frozen=True)
+class GeometryPlane:
+    """Unit-square coordinates only. Never accepted by the radar service."""
+    source_points: tuple
+    frame_width: int
+    frame_height: int
+    solution: ScaleSolution
+    bounds: tuple = (0., 0., 1., 1.)
+    reference_id: str = field(default_factory=lambda: uuid4().hex)
+    matrix: tuple = field(init=False)
+    inverse: tuple = field(init=False)
+
+    def __post_init__(self):
+        view = ViewTransformer(self.source_points, 1., 1.)
+        _check_patch(view)
+        for key, h in (("matrix", view.matrix), ("inverse", np.linalg.inv(view.matrix))):
+            object.__setattr__(self, key, tuple(map(tuple, h.tolist())))
+        project_area(self, self.bounds)
+
+    def active(self, bounds):
+        x,y,r,b = bounds
+        def scaled(value, factor):
+            return value*factor if value is not None else None
+        s = self.solution
+        return replace(s, width_m=scaled(s.width_m,r-x), length_m=scaled(s.length_m,b-y),
+                       width_range=tuple(v*(r-x) for v in s.width_range),
+                       length_range=tuple(v*(b-y) for v in s.length_range))
+
+    def complete(self, path, confidence, bounds, estimated):
+        s = self.solution
+        if not s.width_m or not s.length_m or s.status == "Çelişkili":
+            raise ValueError("Aktif alanın iki fiziksel ölçüsü gerekiyor.")
+        estimated = estimated or s.status == "Tahmini"
+        return ReferenceCalibration(path, self.frame_width, self.frame_height, self.source_points,
+                                    s.width_m, s.length_m, geometry_confidence=confidence,
+                                    manual_estimate=estimated,
+                                    automatic=replace(s, status="Tahmini") if estimated and s.details else None,
+                                    bounds=tuple(v*m for v,m in zip(bounds,(s.width_m,s.length_m)*2)))
+
+
+def extent(ref):
+    if isinstance(ref, GeometryPlane):
+        return (1., 1.)
+    return ref.target_width_m, ref.target_length_m
+
+
 def project_area(ref, bounds):
     area = MeasurementArea(ref.reference_id, *bounds)
     x, y, r, b = bounds
-    w, l = ref.target_width_m, ref.target_length_m
+    w, l = extent(ref)
     if (min(area.width_m/w, area.length_m/l) < .06 or
             min(x/w, y/l, 1-r/w, 1-b/l) < -.5):
         raise ValueError("Alan çok küçük veya referans desteğinin dışında.")
@@ -357,6 +418,8 @@ def project_area(ref, bounds):
             np.any(points >= [ref.frame_width,ref.frame_height]) or
             np.min(np.linalg.norm(points-np.roll(points,1,axis=0),axis=1)) < 8):
         raise ValueError("Alan görüntü dışında veya perspektif çok hassas.")
+    if tuple(bounds) == (0.,0.,w,l):
+        return ref.source_points
     return tuple(map(tuple, np.maximum(0, points).tolist()))
 
 

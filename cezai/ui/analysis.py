@@ -15,6 +15,7 @@ from cezai.core.pipeline import VideoPipeline
 from cezai.ui.admin_service import AdminService
 from cezai.ui.calibration import CalibrationData
 from cezai.ui.physical_scale import ReferenceCalibration, video_stamp
+from cezai.vision.auto_calibration import load_inference
 from cezai.vision.detector import VehicleDetector
 from cezai.vision.plate_reader import PlateReader
 from cezai.vision.tracker import VehicleTracker
@@ -208,7 +209,7 @@ class RealAnalysisService:
             reader.release()
         # Fresh model/tracker and OCR per run. Absolute existing paths prevent downloads.
         tracker = self.tracker_factory() if self.tracker_factory else VehicleTracker(
-            detector=VehicleDetector(str(self.resources.vehicle_weights)))
+            detector=load_inference(lambda device: VehicleDetector(str(self.resources.vehicle_weights), device=device)))
         options = configuration.pipeline_options()
         if self.measurement_factory is not None:
             options["measurement_factory"] = self.measurement_factory
@@ -220,9 +221,9 @@ class RealAnalysisService:
         if self.plate_reader_factory:
             plates = self.plate_reader_factory()
         else:
-            plates = PlateReader(model_path=str(self.resources.plate_weights),
-                                 ocr_model_directory=str(self.resources.ocr_directory),
-                                 download_enabled=False)
+            plates = load_inference(lambda device: PlateReader(
+                model_path=str(self.resources.plate_weights), device=device,
+                ocr_model_directory=str(self.resources.ocr_directory), download_enabled=False))
         with self.auth.session_scope() as session:
             self._authorize_write(session, identity)
             video = VideoRepository(session).create_video(str(path), commit=False)

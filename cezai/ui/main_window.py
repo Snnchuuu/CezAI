@@ -17,6 +17,8 @@ from cezai.ui.icons import navigation_icon
 from cezai.ui.workers import VideoSession, WorkerError
 from cezai.ui.auth import AuthService, AuthStorageError, SessionExpiredError, UserIdentity, require_permission
 from cezai.core.exceptions import CalibrationError
+from cezai.ui.physical_scale import extent, GeometryPlane
+from dataclasses import replace
 from cezai.ui.calibration_view import CalibrationView, FirstFramePipeline
 from cezai.ui.admin_service import AdminService
 from cezai.ui.admin_view import AdminView
@@ -85,6 +87,7 @@ class MainWindow(QMainWindow):
         self._preview_video_path = None
         self._cache = self._pending_video = self._proposal = None
         self._request = 0
+        self.calibration_view.canvas.drag_finished.connect(self._save_draft)
         for label, mode in (("AI önerisine dön","ai"), ("Optimal alana dön","optimal"),
                             ("Son uygulananı yükle","user")):
             self.calibration_view.history.addAction(label, lambda checked=False, m=mode: self._restore_choice(m))
@@ -138,6 +141,7 @@ class MainWindow(QMainWindow):
         self.report_view.busy_changed.connect(self._archive_busy_changed)
         self.report_view.session_invalidated.connect(self._expire_session)
         self.archive_view.archive_changed.connect(self._archive_changed)
+        self._help_text()
         self._auth_timer = QTimer(self)
         self._auth_timer.setInterval(1000)
         self._auth_timer.timeout.connect(self._revalidate_session)
@@ -154,6 +158,37 @@ class MainWindow(QMainWindow):
         self.radar.set_alarm(False, '● Arşiv güncellendi · Eski bildirimler temizlendi')
         if not self.report_view.busy:
             self.report_view.reload()
+
+    def _help_text(self):
+        radar, admin = self.radar, self.admin_view
+        archive, report = self.archive_view, self.report_view
+        for widget, message in (
+            (self.calibrationNav, "Seçili videonun ölçüm alanını ve fiziksel ölçülerini kontrol edin."),
+            (self.logoutButton, "Çalışan işlemleri durdurur ve oturumu kapatır."),
+            (radar.selectButton, "Videoyu açar ve kayıtlı kalibrasyonu yükler veya hazırlığı başlatır."),
+            (radar.showROI, "Ölçüm alanının sınırını görüntüde gösterir."),
+            (radar.onlyROI, "Yalnız alan içindeki araçları gösterir. Takip ve kayıt kuralları değişmez."),
+            (radar.stopButton, "Çalışan radar analizini güvenli biçimde durdurur."),
+            (admin.tiersTitle, "Hız aşım oranına göre tutar ve puan belirler. Dahil seçilirse eşik değeri de kademeye girer."),
+            (admin.resetPassword, "Seçili hesabın parolasını değiştirir. Açık oturumlar kapanır."),
+            (admin.saveSettings, "Hız limitlerini ve ceza kademelerini sonraki analizler için kaydeder."),
+            (admin.reloadSettings, "Kaydedilen ayarları getirir. Kaydedilmemiş değişiklikler kaybolur."),
+            (archive.deleteSelected, "Seçili ihlalleri ve ilgili kanıtları onaydan sonra kaldırır."),
+            (archive.clearArchive, "Filtre dışında kalanlar dahil tüm arşivi iki onaydan sonra temizler."),
+            (archive.enlargeButton, "Seçili kaydın kanıt görüntüsünü büyütür."),
+            (report.pdfButton, "Filtrelere uygun ihlalleri PDF olarak dışa aktarır."),
+            (report.excelButton, "Filtrelere uygun ihlalleri Excel olarak dışa aktarır."),
+            (report.cancelButton, "Devam eden rapor işlemini iptal eder."),
+        ):
+            widget.setToolTip(message)
+        for widget in (admin.tiersTitle, radar.onlyROI):
+            widget.setText(widget.text()+"  ⓘ")
+        menu = self.calibration_view.history
+        menu.setToolTipsVisible(True)
+        for action, tip in zip(menu.actions(), ("İlk otomatik dörtgeni yükler.",
+                "İz sürekliliği ve perspektife göre seçilen alanı getirir.",
+                "Bu video için son uygulanan ölçüleri geri getirir.")):
+            action.setToolTip(tip)
 
     @property
     def state(self) -> str:
@@ -243,6 +278,7 @@ class MainWindow(QMainWindow):
     def _calibration_changed(self, data) -> None:
         self.calibration_data = data
         if data and self._cache:
+            self._cache.draft = None
             self._cache.user = data
             self._save_cache()
         self._estimated = getattr(data, "status", None) == "Tahmini"
@@ -254,6 +290,13 @@ class MainWindow(QMainWindow):
                 if self._estimated else "GERÇEK ANALİZ · Fiziksel ölçüleri ve kalibrasyonu kontrol edin.")
             self.radar.startButton.setText("Tahmini önizleme" if self._estimated else "Analizi başlat")
         self._refresh_controls()
+
+    def _save_draft(self):
+        v = self.calibration_view
+        if (self._cache and isinstance(v.anchor, GeometryPlane) and v.canvas.dynamic
+                and not v.canvas.references and not v.data):
+            self._cache.draft = replace(v.anchor, bounds=v.canvas.dynamic)
+            self._save_cache()
 
     def _save_cache(self):
         try:
@@ -286,7 +329,7 @@ class MainWindow(QMainWindow):
                 ref = view.anchor
                 try:
                     view.restore(ref, tuple(a*b for a,b in zip(self._proposal.optimal,
-                                 (ref.target_width_m,ref.target_length_m)*2)))
+                                 extent(ref)*2)))
                 except ValueError:
                     view.restore(ref)
                     view.set_status("Önerilen alan geçersiz. Başlangıç alanı korundu.")
@@ -396,8 +439,16 @@ class MainWindow(QMainWindow):
                     self._cache.ai = job.result
                     self._save_cache()
                 self._restore_choice("user" if self._cache and self._cache.user else "optimal")
+                if job.cached and self._cache.draft:
+                    draft = self._cache.draft
+                    view._reset_references()
+                    view.manualSource.setCurrentIndex(1)
+                    view.restore(draft)
+                    view.set_status("Alan taslağı yüklendi. Ölçüler aktif alan içindir.")
                 self.footerStatus.setText("Kayıtlı kalibrasyon yüklendi." if job.cached else
                                           "Kalibrasyon önerisi hazır." if job.result.points else job.result.reason)
+                if self._cache and self._cache.warning:
+                    view.set_status(self._cache.warning, True)
             else:
                 self._set_state("idle", "● Kalibrasyon hazırlığı iptal edildi.")
                 view.set_status("Öneri uygulanmadı. Mevcut seçim korundu.")
@@ -430,6 +481,11 @@ class MainWindow(QMainWindow):
         ready = ((self._analysis_factory is not None or self.analysis_service is not None)
                          and self._video_path is not None and self.calibration_data is not None)
         authorized = bool(self._identity and self._identity.can("radar")) and not self._logging_out
+        reason = ("Kalibrasyon hazırlanıyor." if self.preview_session.is_running else
+                  "Radar çalışıyor." if active else "Önce video seçin." if not self._video_path else
+                  "Ölçüleri tamamlayıp kalibrasyonu uygulayın." if not self.calibration_data else
+                  "Tahmini hızları kayıt oluşturmadan gösterir." if self._estimated else "Radar analizini başlatır.")
+        self.radar.startButton.setToolTip(reason)
         self.radar.startButton.setEnabled(not active and ready and not self._closing and authorized)
         self.radar.stopButton.setEnabled(active and self._state in {"starting", "running"})
         self.radar.selectButton.setEnabled((not active or self._suggestion_job is not None) and not self._closing and authorized)

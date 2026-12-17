@@ -10,11 +10,11 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from time import time
 
-from cezai.ui.physical_scale import PhysicalReference, ReferenceCalibration, ScaleSolution, video_stamp
+from cezai.ui.physical_scale import GeometryPlane, PhysicalReference, ReferenceCalibration, ScaleSolution, video_stamp
 from cezai.vision.auto_calibration import CalibrationSuggestion, DIAGONAL, MAX_WINDOWS, MAX_FRAMES
 
 _lock = Lock()
-VERSION = "1/combined-1"
+VERSION = "2/normalized-1"
 
 
 def digest(path, stop):
@@ -46,7 +46,10 @@ class CalibrationCache:
         self.root.mkdir(parents=True, exist_ok=True)
         self.meta = dict(version=VERSION, sampling=[DIAGONAL, MAX_WINDOWS, MAX_FRAMES], video=digest(path, stop), model=digest(weights, stop),
                          width=reader.width, height=reader.height, fps=reader.fps, count=reader.frame_count)
-        self.file = self.root/(self.meta["video"]+".json")
+        self.legacy = self.root/(self.meta["video"]+".json")
+        self.file = self.root/(self.meta["video"]+"-v2.json")
+        self.draft = None
+        self.warning = ""
         with _lock:
             key = self.root/"local.key"
             if not key.exists():
@@ -59,12 +62,17 @@ class CalibrationCache:
         self.created = time()
 
     def read(self):
-        if not self.file.is_file() or self.file.stat().st_size > 2000000:
+        legacy = not self.file.exists() and self.legacy.exists()
+        source = self.legacy if legacy else self.file
+        if not source.is_file() or source.stat().st_size > 2000000:
             return False
         try:
-            data = json.loads(self.file.read_bytes())
+            data = json.loads(source.read_bytes())
+            if data.get("user"):
+                self.warning = "Kayıtlı kullanıcı kalibrasyonu doğrulanamadı. Dosya korundu."
             tag = data.pop("signature")
-            if data["meta"] != self.meta or not hmac.compare_digest(
+            expected = dict(self.meta, version="1/combined-1") if legacy else self.meta
+            if data["meta"] != expected or not hmac.compare_digest(
                     tag, hmac.digest(self.key, encode(data), "sha256").hex()):
                 return False
             ai = data["ai"]
@@ -100,15 +108,21 @@ class CalibrationCache:
                         or ref.status != status):
                     return False
                 self.user = ref
+            draft = data.get("draft")
+            if draft:
+                self.draft = GeometryPlane(tuple(map(tuple,draft["points"])), args[1], args[2],
+                                           solution(draft["scale"]), tuple(draft["bounds"]))
             self.ai = result
             self.created = data["created"]
-            return True
+            self.warning = ""
+            return not legacy
         except Exception:
+            self.warning = "Önceki kayıt okunamadı. Dosya korundu."
             self.user = self.ai = None
             return False
 
     def save(self):
-        if not self.ai or video_stamp(self.path) != self.stamp:
+        if self.warning or not self.ai or video_stamp(self.path) != self.stamp:
             return
         ai = {k:v for k,v in asdict(self.ai).items() if k not in ("alternatives","rejected")}
         user = None
@@ -120,7 +134,12 @@ class CalibrationCache:
         for item in (ai.get("scale_estimate"), user and user["automatic"]):
             if item and not math.isfinite(item["condition"]):
                 item.pop("condition")
-        data = dict(meta=self.meta, ai=ai, user=user, created=self.created, updated=time())
+        draft = None
+        if self.draft:
+            scale = asdict(self.draft.solution)
+            scale.pop("condition")
+            draft = dict(points=self.draft.source_points, bounds=self.draft.bounds, scale=scale)
+        data = dict(meta=self.meta, ai=ai, draft=draft, user=user, created=self.created, updated=time())
         data["signature"] = hmac.digest(self.key, encode(data), "sha256").hex()
         with _lock:
             with NamedTemporaryFile(dir=self.root, delete=False) as stream:

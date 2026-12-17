@@ -459,10 +459,26 @@ def _propose(traces, segments, size, scale, frames, fps, evidence=None):
     return CalibrationSuggestion(original, confidence, reason, len(runs), best["lines"], runs, points, **stats)
 
 
+def load_inference(factory):
+    """Retry only device initialization, before any observations are consumed."""
+    import torch
+    import logging
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.init()
+            return factory("cuda")
+    except Exception as error:
+        cause = str(error).lower()
+        if not any(k in cause for k in ("cuda", "cudnn", "nvidia", "out of memory")):
+            raise
+        logging.getLogger(__name__).warning("GPU başlatılamadı, CPU kullanılacak: %s", error)
+    return factory("cpu")
+
+
 def _new_tracker(weights):
     if not Path(weights).is_file():
         raise FileNotFoundError("Yerel araç modeli bulunamadı.")
-    return VehicleTracker(detector=VehicleDetector(str(Path(weights).resolve())))
+    return VehicleTracker(detector=load_inference(lambda device: VehicleDetector(str(Path(weights).resolve()), device=device)))
 
 
 def suggest_calibration(path, weights, *, should_stop, progress=lambda done, total: None,

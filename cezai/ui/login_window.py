@@ -29,6 +29,7 @@ class LoginWindow(QDialog):
             QPushButton#submitButton { background: #2877df; color: white; padding: 12px; }
         """)
         self.showPassword.toggled.connect(self._show_password)
+        self.showPassword.setToolTip("Yazdığınız parolayı ekranda görünür yapar.")
         self.submitButton.clicked.connect(self.submit)
         self.refresh_mode()
 
