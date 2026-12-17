@@ -4,7 +4,7 @@ from pathlib import Path
 from dataclasses import replace
 from PyQt6.QtWidgets import QCheckBox, QMenu
 from cezai.ui.calibration_cache import CalibrationCache
-from cezai.ui.physical_scale import drag_bounds, project_area, GeometryPlane, extent
+from cezai.ui.physical_scale import bounded_drag, extrapolated, project_area, GeometryPlane, extent
 
 from PyQt6 import uic
 from PyQt6.QtCore import QLocale, QPointF, QRectF, Qt, pyqtSignal, pyqtSlot
@@ -30,6 +30,7 @@ class CalibrationCanvas(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setMouseTracking(True)
         self.setMinimumSize(360, 200)
         self._drag = None
         self.dynamic = None
@@ -88,21 +89,23 @@ class CalibrationCanvas(QWidget):
         if self.first is not None:
             painter.drawEllipse(screen(self.first), 5, 5)
 
+    def _handle(self, pos):
+        left, top, w, h = image_rect(self.width(), self.height(), self.image.width(), self.image.height())
+        poly = QPolygonF([QPointF(left+x*w/self.image.width(), top+y*h/self.image.height())
+                          for x, y in self.points])
+        handles = list(poly) + [(poly[i]+poly[(i+1)%4])/2 for i in range(4)]
+        distance, index = min(((point-pos).manhattanLength(), i) for i, point in enumerate(handles))
+        if distance <= 16:
+            return index
+        return 8 if poly.containsPoint(pos, Qt.FillRule.OddEvenFill) else None
+
     def mousePressEvent(self, event) -> None:
         if self.image is None or not self.isEnabled() or event.button() != Qt.MouseButton.LeftButton:
             return
         self._drag = None
         left, top, w, h = image_rect(self.width(), self.height(), self.image.width(), self.image.height())
         if self.dynamic and not self.picking:
-            poly = QPolygonF([QPointF(left+x*w/self.image.width(), top+y*h/self.image.height())
-                              for x,y in self.points])
-            handles = list(poly)+[(poly[i]+poly[(i+1)%4])/2 for i in range(4)]
-            for i, handle in enumerate(handles):
-                if (handle-event.position()).manhattanLength() <= 16:
-                    self._drag = i
-                    break
-            if self._drag is None and poly.containsPoint(event.position(), Qt.FillRule.OddEvenFill):
-                self._drag = 8
+            self._drag = self._handle(event.position())
             if self._drag is not None:
                 self.origin = ((event.position().x()-left)*self.image.width()/w,
                                (event.position().y()-top)*self.image.height()/h)
@@ -121,6 +124,18 @@ class CalibrationCanvas(QWidget):
             self.point_selected.emit(*point)
 
     def mouseMoveEvent(self, event):
+        if self.image is not None and self.dynamic and not self.picking:
+            cursor = Qt.CursorShape
+            index = self._drag if self._drag is not None else self._handle(event.position())
+            shapes = (cursor.SizeFDiagCursor, cursor.SizeBDiagCursor)*2 + (
+                cursor.SizeVerCursor, cursor.SizeHorCursor)*2 + (cursor.SizeAllCursor,)
+            self.setCursor(shapes[index] if index is not None else cursor.ArrowCursor)
+            if self._drag is not None and event.buttons() & Qt.MouseButton.LeftButton:
+                x, y, w, h = image_rect(self.width(), self.height(), self.image.width(), self.image.height())
+                self.point_moved.emit(index, (event.position().x()-x)*self.image.width()/w,
+                                      (event.position().y()-y)*self.image.height()/h)
+            return
+        self.unsetCursor()
         if self._drag is None or self.image is None or not event.buttons() & Qt.MouseButton.LeftButton:
             return
         p = viewport_to_pixel(event.position().x(), event.position().y(), self.width(), self.height(),
@@ -284,8 +299,10 @@ class CalibrationView(QWidget):
         if not self._editable():
             return
         try:
-            bounds = drag_bounds(self.anchor, self.canvas.original, index, self.canvas.origin, (x,y))
-            projected = project_area(self.anchor, bounds)
+            bounds, projected = bounded_drag(self.anchor, self.canvas.original, index,
+                                             self.canvas.origin, (x, y))
+            if bounds == self.canvas.dynamic:
+                return
         except ValueError as error:
             self.set_status(str(error), True)
             return
@@ -300,11 +317,10 @@ class CalibrationView(QWidget):
         self._sync_coordinates()
         self.pointsLabel.setText(" · ".join(f"{x:.1f}, {y:.1f}" for x,y in projected))
         self.canvas.update()
-        w,l = extent(self.anchor)
-        outside = min(bounds[:2]) < 0 or bounds[2] > w or bounds[3] > l
-        self.set_status("Referans dışında. Yol düzleminin devamını kontrol edin." if outside
-                        else "Perspektif korunuyor. Alanı uygulayın." if self.applyButton.isEnabled()
-                        else "Eksik ölçüyü aktif alan için girin.")
+        if extrapolated(self.anchor, bounds):
+            self.set_status("Referans çok uzakta. Kayıt için bu bölgede yeni fiziksel ölçü gerekli.")
+        elif self.applyButton.isEnabled():
+            self.set_status("Perspektif korunuyor. Alanı uygulayın.")
 
     def _build_references(self):
         self.anchor = self.canvas.dynamic = None
@@ -618,6 +634,8 @@ class CalibrationView(QWidget):
             status = self.automatic.status
             if bool(self.automatic.width_m) != bool(self.automatic.length_m):
                 status = "Kısmi tahmin"
+        if entered and self.anchor and self.canvas.dynamic and extrapolated(self.anchor, self.canvas.dynamic):
+            status = "Tahmini · Referans dışında"
         self.scaleLabel.setText("Fiziksel ölçek: " + (self.data.status if self.data else status))
         self.referenceBar.setEnabled(editable and count == 4)
         for button in (self.changeButton, self.removeButton):

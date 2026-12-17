@@ -49,6 +49,10 @@ class ScaleSolution:
 def _check_patch(view):
     # A convex but nearly collapsed quad can still have an invertible H.
     p = view.source_points.astype(float)
+    _check_patch_points(p)
+
+
+def _check_patch_points(p):
     edges = np.roll(p, -1, axis=0) - p
     normal = edges[:, ::-1] * [-1, 1]
     altitudes = np.abs(normal @ p.T - (normal*p).sum(axis=1)[:, None])
@@ -171,6 +175,8 @@ class ReferenceCalibration(CalibrationData):
 
     @property
     def status(self):
+        if self.bounds and extrapolated(self, self.bounds):
+            return "Tahmini"
         return self.solution.status
 
     @property
@@ -401,13 +407,19 @@ def extent(ref):
     return ref.target_width_m, ref.target_length_m
 
 
+def extrapolated(ref, bounds):
+    # Beyond the previous support envelope only non-recording preview is allowed.
+    x, y, right, bottom = bounds
+    width, length = extent(ref)
+    return min(x/width, y/length, 1-right/width, 1-bottom/length) < -.5
+
+
 def project_area(ref, bounds):
     area = MeasurementArea(ref.reference_id, *bounds)
     x, y, r, b = bounds
     w, l = extent(ref)
-    if (min(area.width_m/w, area.length_m/l) < .06 or
-            min(x/w, y/l, 1-r/w, 1-b/l) < -.5):
-        raise ValueError("Alan çok küçük veya referans desteğinin dışında.")
+    if min(area.width_m/w, area.length_m/l) < .06:
+        raise ValueError("Alan çok küçük.")
     corners = np.array([[x,y,1], [r,y,1], [r,b,1], [x,b,1]]) @ np.asarray(ref.inverse).T
     z = corners[:, 2:]
     anchor = np.asarray(ref.inverse)[2] @ [w/2,l/2,1]
@@ -418,6 +430,7 @@ def project_area(ref, bounds):
             np.any(points >= [ref.frame_width,ref.frame_height]) or
             np.min(np.linalg.norm(points-np.roll(points,1,axis=0),axis=1)) < 8):
         raise ValueError("Alan görüntü dışında veya perspektif çok hassas.")
+    _check_patch_points(points)
     if tuple(bounds) == (0.,0.,w,l):
         return ref.source_points
     return tuple(map(tuple, np.maximum(0, points).tolist()))
@@ -429,8 +442,32 @@ def drag_bounds(ref, original, handle, start, end):
         if abs(z) < 1e-7:
             raise ValueError("Ufuk çizgisine çok yakın.")
         return np.array([a,b])/z
+    # Stop on the original side of the horizon even if a mouse event skips it.
+    line = np.asarray(ref.matrix)[2]
+    ratio = (line @ [*end, 1]) / (line @ [*start, 1])
+    if ratio < .01:
+        end = np.asarray(start) + .99/(1-ratio)*(np.asarray(end)-start)
     dx, dy = world(end)-world(start)
     bounds = list(original)
     for i in ((0,1),(2,1),(2,3),(0,3),(1,),(2,),(3,),(0,),(0,1,2,3))[handle]:
         bounds[i] += float((dx,dy)[i%2])
     return tuple(bounds)
+
+
+def bounded_drag(ref, original, handle, start, end):
+    target = drag_bounds(ref, original, handle, start, end)
+    try:
+        return target, project_area(ref, target)
+    except ValueError:
+        # Search along the original drag, preserving translation and the fixed edges.
+        low, high = 0., 1.
+        best = original, project_area(ref, original)
+        for _ in range(16):
+            t = (low + high) / 2
+            candidate = tuple(a + t*(b-a) for a, b in zip(original, target))
+            try:
+                best = candidate, project_area(ref, candidate)
+                low = t
+            except ValueError:
+                high = t
+        return best
