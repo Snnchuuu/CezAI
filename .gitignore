@@ -58,6 +58,7 @@ htmlcov/
 
 # Media and Video data
 *.mp4
+!demo_videos/*.mp4
 *.avi
 *.mkv
 *.mov

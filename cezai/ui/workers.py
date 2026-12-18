@@ -297,7 +297,9 @@ class VideoSession(QObject):
         self._drain(generation)
         thread = self._thread
         self._thread = self._worker = self._transfer = None
-        self._active_sessions.discard(self)
+        from cezai.ui import activity
+        with activity.lock: #added activity lock here to prevent if the user tries to start a new session while the old one is still cleaning up
+            self._active_sessions.discard(self)
         thread.deleteLater()
         if failure is not None:
             self.error.emit(failure)

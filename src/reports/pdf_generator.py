@@ -98,7 +98,9 @@ class ViolationPdfGenerator:
         candidates = [Path(override)] if override else [
             Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/arial.ttf",
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Path("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"),
             Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
+            Path("/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf"),
             Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
         ]
         for regular in candidates:

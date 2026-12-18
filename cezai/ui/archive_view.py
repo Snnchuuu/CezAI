@@ -6,7 +6,7 @@ from functools import partial
 from PyQt6 import uic
 from PyQt6.QtCore import QCoreApplication, QDateTime, QEvent, QThread, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QImage, QPixmap
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QSizePolicy, QVBoxLayout, QWidget, QPushButton, QInputDialog, QMessageBox, QHBoxLayout, QAbstractItemView
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QPushButton, QInputDialog, QMessageBox, QHBoxLayout, QAbstractItemView
 
 from cezai.ui.auth import AuthStorageError, SessionExpiredError
 from cezai.ui.radar_view import RadarView
@@ -29,7 +29,7 @@ class _ArchiveQuery(QThread):
 
 
 class _EvidenceDialog(QDialog):
-    """A single owned, aspect-fit snapshot; no filesystem/ORM work in this window."""
+    """Owned, scrollable evidence viewer supporting up to 600% zoom; no DB/FS work here."""
     def __init__(self, image, record_id, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -38,23 +38,82 @@ class _EvidenceDialog(QDialog):
         self.resize(1100, 760)
         self.setMinimumSize(480, 320)
         self.image = image.copy()
+        self._pixmap = QPixmap.fromImage(self.image)
+        self._zoom = 1.0
         layout = QVBoxLayout(self)
+
+        # Zoom toolbar for inspecting small or distant plates directly on evidence snapshots
+        controls = QHBoxLayout()
+        zoom_in = QPushButton("Yakınlaştır (+)")
+        zoom_out = QPushButton("Uzaklaştır (-)")
+        zoom_reset = QPushButton("Sığdır (100%)")
+        self._zoomLabel = QLabel("Sığdır")
+        self._zoomLabel.setStyleSheet("color: #9fb8d8; padding: 0 8px;")
+        zoom_in.clicked.connect(lambda: self._set_zoom(self._zoom * 1.25))
+        zoom_out.clicked.connect(lambda: self._set_zoom(self._zoom / 1.25))
+        zoom_reset.clicked.connect(lambda: self._set_zoom(1.0))
+        controls.addWidget(zoom_in)
+        controls.addWidget(zoom_out)
+        controls.addWidget(zoom_reset)
+        controls.addWidget(self._zoomLabel)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+
+        self.scrollArea = QScrollArea()
+        self.scrollArea.setWidgetResizable(False)
+        self.scrollArea.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.scrollArea.setStyleSheet("background: #080e18; border: none;")
         self.imageLabel = QLabel()
         self.imageLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.imageLabel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.imageLabel.setStyleSheet("background: #080e18;")
-        self.imageLabel.installEventFilter(self)
-        layout.addWidget(self.imageLabel, 1)
+        self.scrollArea.setWidget(self.imageLabel)
+        self.scrollArea.viewport().installEventFilter(self)
+        layout.addWidget(self.scrollArea, 1)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.button(QDialogButtonBox.StandardButton.Close).setText("Kapat")
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self._render_pixmap()
+
+    def _set_zoom(self, value: float):
+        self._zoom = max(1.0, min(6.0, value))
+        self._zoomLabel.setText("Sığdır" if self._zoom <= 1.01 else f"%{int(round(self._zoom * 100))}")
+        self._render_pixmap()
+
+    def _render_pixmap(self):
+        viewport = self.scrollArea.viewport().size()
+        if viewport.width() <= 0 or viewport.height() <= 0 or self._pixmap.isNull():
+            return
+        fitted = self._pixmap.scaled(
+            viewport, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        if self._zoom <= 1.01:
+            self.imageLabel.setPixmap(fitted)
+            self.imageLabel.resize(fitted.size())
+        else:
+            target_w = max(1, int(round(fitted.width() * self._zoom)))
+            target_h = max(1, int(round(fitted.height() * self._zoom)))
+            scaled = self._pixmap.scaled(
+                target_w, target_h, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self.imageLabel.setPixmap(scaled)
+            self.imageLabel.resize(scaled.size())
 
     def eventFilter(self, watched, event):
-        if watched is self.imageLabel and event.type() == QEvent.Type.Resize:
-            self.imageLabel.setPixmap(QPixmap.fromImage(self.image).scaled(
-                self.imageLabel.contentsRect().size(), Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation))
+        if watched is self.scrollArea.viewport():
+            if event.type() == QEvent.Type.Resize:
+                self._render_pixmap()
+            elif event.type() == QEvent.Type.Wheel:
+                delta = event.angleDelta().y()
+                if delta > 0:
+                    self._set_zoom(self._zoom * 1.2)
+                    return True
+                if delta < 0:
+                    self._set_zoom(self._zoom / 1.2)
+                    return True
         return super().eventFilter(watched, event)
 
 
@@ -71,11 +130,15 @@ class ArchiveView(QWidget):
         self._generation = 0
         self._rows = ()
         delete_row = QHBoxLayout()
+        self.editPlateButton = QPushButton('Plakayı elle gir / düzenle')
+        self.editPlateButton.setEnabled(False)
         self.deleteSelected = QPushButton('Seçilileri sil')
         self.clearArchive = QPushButton('Tüm arşivi temizle')
+        delete_row.addWidget(self.editPlateButton)
         delete_row.addWidget(self.deleteSelected)
         delete_row.addWidget(self.clearArchive)
         self.archiveLayout.addLayout(delete_row)
+        self.editPlateButton.clicked.connect(self.edit_plate)
         self.deleteSelected.clicked.connect(lambda: self.delete_records(False))
         self.clearArchive.clicked.connect(lambda: self.delete_records(True))
         self._image = None
@@ -120,6 +183,7 @@ class ArchiveView(QWidget):
         self.archiveTable.setRowCount(0)
         self._image = None
         self.enlargeButton.setEnabled(False)
+        self.editPlateButton.setEnabled(False)
         self.evidenceLabel.clear()
         self.evidenceLabel.setText("Kanıt seçilmedi.")
         self.detailLabel.setText("Detay ve kanıt için bir ihlal seçin.")
@@ -161,8 +225,43 @@ class ArchiveView(QWidget):
                 message += ' Dosya temizleme uyarıları: ' + '; '.join(result['warnings'])
                 QMessageBox.warning(self, 'DB silindi; bazı kanıtlar korundu', message)
             self.detailLabel.setText(message)
-        except (ValueError, PermissionError, AuthStorageError, OSError) as error:
+        except (SessionExpiredError, AuthStorageError) as error:
             self.archiveStatus.setText('Silme yapılamadı: ' + str(error))
+            self.session_invalidated.emit(str(error))
+        except (ValueError, PermissionError, OSError) as error:
+            self.archiveStatus.setText('Silme yapılamadı: ' + str(error))
+
+    @pyqtSlot()
+    def edit_plate(self):
+        """Prompt operator to manually enter or correct the selected violation's plate."""
+        if self.busy or self.service is None:
+            return
+        index = self.archiveTable.currentRow()
+        if not 0 <= index < len(self._rows):
+            self.archiveStatus.setText("Plaka düzenlemek için bir ihlal seçin.")
+            return
+        row = self._rows[index]
+        value, ok = QInputDialog.getText(
+            self,
+            "Plakayı elle gir / düzenle",
+            f"İhlal #{row.record_id} · Araç #{row.track_id} için Türk plakasını girin (örn: 06 ABC 123):",
+            text=row.license_plate or "",
+        )
+        if not ok:
+            return
+        try:
+            plate = self.service.update_plate(self._identity(), row.record_id, value)
+            self.archive_changed.emit()
+            self.reload()
+            self.archiveStatus.setText(f"İhlal #{row.record_id} plakası '{plate}' olarak güncellendi.")
+            self.archiveStatus.setStyleSheet("color: #80d6b6;")
+        except (SessionExpiredError, AuthStorageError) as error:
+            self.archiveStatus.setText("Plaka güncellenemedi: " + str(error))
+            self.archiveStatus.setStyleSheet("color: #ff8798;")
+            self.session_invalidated.emit(str(error))
+        except (ValueError, PermissionError, OSError) as error:
+            self.archiveStatus.setText("Plaka güncellenemedi: " + str(error))
+            self.archiveStatus.setStyleSheet("color: #ff8798;")
 
     @pyqtSlot()
     def reload(self):
@@ -233,6 +332,7 @@ class ArchiveView(QWidget):
     def show_selection(self):
         self.close_evidence()
         self.enlargeButton.setEnabled(False)
+        self.editPlateButton.setEnabled(False)
         index = self.archiveTable.currentRow()
         if not 0 <= index < len(self._rows):
             return
@@ -244,6 +344,7 @@ class ArchiveView(QWidget):
             self.session_invalidated.emit(str(error))
             return
         row = self._rows[index]
+        self.editPlateButton.setEnabled(True)
         self.detailLabel.setText(f"İhlal #{row.record_id} · Video #{row.video_id}: {row.video_filename}\n"
                                  f"Araç #{row.track_id} · Plaka: {row.license_plate or 'Okunamadı'} · {row.penalty_points} ceza puanı")
         self.detailLabel.setTextFormat(Qt.TextFormat.PlainText)

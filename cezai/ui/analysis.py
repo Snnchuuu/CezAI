@@ -156,7 +156,7 @@ class AnalysisRun:
 class RealAnalysisService:
     def __init__(self, auth, *, evidence_root=None, resources=None,
                  reader_factory=VideoReader, tracker_factory=None, plate_reader_factory=None,
-                 measurement_factory=None) -> None:
+                 measurement_factory=None, backfill_late_plate: bool = False) -> None:
         self.auth = auth
         self.evidence_root = Path(evidence_root if evidence_root is not None else
                                   os.environ.get('CEZAI_EVIDENCE_ROOT', PROJECT_ROOT / 'evidence'))
@@ -165,6 +165,7 @@ class RealAnalysisService:
         self.tracker_factory = tracker_factory
         self.plate_reader_factory = plate_reader_factory
         self.measurement_factory = measurement_factory
+        self.backfill_late_plate = backfill_late_plate
 
     def _authorize_write(self, session, identity):
         # Same write transaction as the record: role/revocation cannot race commit.
@@ -221,9 +222,13 @@ class RealAnalysisService:
         if self.plate_reader_factory:
             plates = self.plate_reader_factory()
         else:
+            # Auto-select fast-plate-ocr when installed (~2-15 ms) and tighten sampling to
+            # every frame so fast-approaching vehicles collect confirmation votes in time.
             plates = load_inference(lambda device: PlateReader(
                 model_path=str(self.resources.plate_weights), device=device,
-                ocr_model_directory=str(self.resources.ocr_directory), download_enabled=False))
+                ocr_model_directory=str(self.resources.ocr_directory), download_enabled=False,
+                read_every_n_frames=1, small_plate_reads_per_track=2,
+                departing_confirmation=True, ocr_backend="auto"))
         with self.auth.session_scope() as session:
             self._authorize_write(session, identity)
             video = VideoRepository(session).create_video(str(path), commit=False)
@@ -237,5 +242,6 @@ class RealAnalysisService:
             str(path), video_id=video_id, view_transformer=transformer,
             subject=subject, evidence_writer=evidence, reader_factory=self.reader_factory,
             tracker_factory=lambda: tracker, plate_reader_factory=lambda: plates,
-            annotate_frames=False, require_confirmed_plate=True, **options)
+            annotate_frames=False, require_confirmed_plate=True,
+            backfill_late_plate=self.backfill_late_plate, **options)
         return AnalysisRun(pipeline, self.auth, identity, evidence)

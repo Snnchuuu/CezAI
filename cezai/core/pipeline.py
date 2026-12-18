@@ -4,20 +4,25 @@ SpeedEstimator reports freshness directly; invalid/stale values are display-only
 Use a fresh pipeline (and fresh component factories) for each video session.
 """
 
-from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
-from datetime import datetime
-from functools import lru_cache
-import math
-import os
-from pathlib import Path
-from time import perf_counter
-from typing import Protocol
+from collections.abc import Callable, Iterator, Mapping #importing necessary abstract base classes to define the interface
+from dataclasses import dataclass #importing dataClass to create necessary data structures
+from datetime import datetime #importing datetime to handle time-related operations
+from functools import lru_cache #importing lru_cache to cache the results of expensive function calls and reuse them when the same inputs occur again
+import math #importing math to use some specific mathematical functions
+import os   #importing os to handle operating system related operations
+from pathlib import Path    #importing Path from pathlib to handle filesystem paths in an object-oriented way
+from time import perf_counter   #importing perf_counter to measure the performance of code execution
+from typing import Protocol #importing Protocol from typing to define structural subtyping for classes
 
-import cv2
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+import cv2  #importing OpenCV library for computer vision tasks
+import numpy as np  #importing NumPy library for numerical operations and array manipulations
+from PIL import Image, ImageDraw, ImageFont #importing Python Imaging Library (PIL) modules for image processing and drawing text on images
 
+"""
+Importing various modules from the cezai core, vision and penalty packages to handle vehicle detection, tracking, speed estimation, license plate reading, and penalty calculation. 
+These modules provide the necessary functionality to process video frames, detect vehicles, estimate their speed, read license plates, 
+and determine if any violations have occurred based on predefined speed limits.
+"""
 from cezai.core.interfaces import IViolationSubject
 from cezai.core.observers import ViolationEvent, ViolationSubject
 from cezai.core.plate_history import PlateHistory
@@ -62,6 +67,7 @@ class LegacySpeedAdapter:
 
 @dataclass(frozen=True)
 class VehicleObservation:
+    """VehicleObservation is a snapshot of a vehicle's state in one frame, for reporting and annotation."""
     track_id: int
     vehicle_type: str
     license_plate: str | None
@@ -74,6 +80,7 @@ class VehicleObservation:
 
 @dataclass(frozen=True)
 class FrameResult:
+    """FrameResult is a snapshot of the pipeline's state after processing one frame."""
     frame_idx: int
     video_time_seconds: float
     frame: np.ndarray
@@ -87,6 +94,7 @@ class FrameResult:
 
 @lru_cache(maxsize=8)
 def _evidence_font(size):
+    """Load a TrueType font for evidence banners, or fall back to the default PIL font."""
     for path in (Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts/arial.ttf",
                  Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
                  Path("/System/Library/Fonts/Supplemental/Arial.ttf")):
@@ -99,9 +107,9 @@ def _evidence_font(size):
 
 def _marked_evidence(frame, track, speed, limit):
     """Mark only this event's track, in original pixels, on an owned BGR copy."""
-    output = frame.copy()
+    output = frame.copy()   #Creade a copy of the original frame to avoid modifying it directly. Used to protect the original frame form being altered.
     height, width = output.shape[:2]
-    x1, y1, x2, y2 = track.bbox
+    x1, y1, x2, y2 = track.bbox # unpacking the bounding box coordinates of the detected vehicle from the track object.
     x1, x2 = (max(0, min(width - 1, int(x))) for x in (x1, x2))
     y1, y2 = (max(0, min(height - 1, int(y))) for y in (y1, y2))
     thickness = max(2, round(min(width, height) / 360))
@@ -143,7 +151,7 @@ class VideoPipeline:
     successfully and return its path, or raise. No writer means no saved image.
     """
 
-    def __init__(
+    def __init__(   
         self,
         video_path: str,
         *,
@@ -160,6 +168,7 @@ class VideoPipeline:
         clock: Callable[[], datetime] = datetime.now,
         annotate_frames: bool = False,
         require_confirmed_plate: bool = False,
+        backfill_late_plate: bool = False,
         preview_only: bool = False,
         plate_history_grace_frames: int | None = None,
     ) -> None:
@@ -188,6 +197,7 @@ class VideoPipeline:
         self._started = False
         self.annotate_frames = annotate_frames
         self.require_confirmed_plate = require_confirmed_plate
+        self.backfill_late_plate = backfill_late_plate
         if plate_history_grace_frames is not None and (
                 isinstance(plate_history_grace_frames, bool)
                 or not isinstance(plate_history_grace_frames, int) or plate_history_grace_frames < 0):
@@ -223,10 +233,16 @@ class VideoPipeline:
             vehicles: dict[int, Vehicle] = {}
             last_display: dict[int, float] = {}
             notified: set[int] = set()
+            # Tracks vehicles whose violation fired while distant (plate=None) so their
+            # DB record can be backfilled once confirmed without losing track continuity.
+            notified_without_plate: set[int] = set()
             previous_ids: set[int] = set()
             last_frame_idx = -1
             frames = iter(reader.read_frames())
             processed_frames = 0
+            raw_source_points = tuple(getattr(self.view, "source_points", ()))
+            norm_source_points = None
+            last_frame_shape = None
             # Models/readers are ready. Throughput includes subsequent consumer backpressure,
             # but never model construction and never derives counts from sparse frame indices.
             analysis_started = perf_counter()
@@ -238,6 +254,13 @@ class VideoPipeline:
                 if frame_idx <= last_frame_idx:
                     raise ValueError("Frame indices must be strictly increasing.")
                 last_frame_idx = frame_idx
+                frame_h, frame_w = frame.shape[:2]
+                inv_w, inv_h = 1.0 / frame_w, 1.0 / frame_h
+                if last_frame_shape != (frame_h, frame_w):
+                    last_frame_shape = (frame_h, frame_w)
+                    norm_source_points = tuple(
+                        (float(x) * inv_w, float(y) * inv_h) for x, y in raw_source_points
+                    )
                 video_time = frame_idx / reader.fps
                 tracks = tracker.track(frame)
                 current_ids = {track.track_id for track in tracks}
@@ -248,16 +271,19 @@ class VideoPipeline:
                     vehicles.pop(lost_id, None)
                     last_display.pop(lost_id, None)
                 for expired_id in history.expire(frame_idx, current_ids):
+                    notified_without_plate.discard(expired_id)
                     if plates is not None:
                         plates.clear_track(expired_id)
                 observations, events = [], []
                 for track in tracks:
                     if plates is not None and history.observe(track.track_id, track.bbox, frame_idx):
+                        notified_without_plate.discard(track.track_id)
                         plates.clear_track(track.track_id)
                     limit = self.speed_limits[track.class_name]
                     vehicle = vehicles.get(track.track_id)
                     if vehicle is None or vehicle.vehicle_type != track.class_name:
                         if vehicle is not None:
+                            notified_without_plate.discard(track.track_id)
                             measurements.clear_track(track.track_id)
                             last_display.pop(track.track_id, None)
                         vehicle = VehicleFactory.create_vehicle(track.class_name, track.track_id, limit)
@@ -268,6 +294,13 @@ class VideoPipeline:
                     # Persistence may opt into confirmed OCR only; legacy behavior stays.
                     if not self.preview_only and self.require_confirmed_plate and not plates.is_confirmed(track.track_id):
                         vehicle.license_plate = None
+                    # If track continuity is intact and plate confirms later (opt-in), notify
+                    # observers so the existing empty plate_number record can be backfilled.
+                    if self.backfill_late_plate and vehicle.license_plate and track.track_id in notified_without_plate:
+                        notified_without_plate.discard(track.track_id)
+                        notify_plate = getattr(self.subject, "notify_plate_confirmed", None)
+                        if callable(notify_plate):
+                            notify_plate(self.video_id, track.track_id, vehicle.license_plate)
                     point = self.view.transform_point(track.bottom_center)
                     inside = all(math.isfinite(v) for v in point) and self.view.is_inside_target_area(point)
                     if inside:
@@ -291,11 +324,12 @@ class VideoPipeline:
                     if not self.preview_only and measurement.penalty_eligible:
                         result = self.strategy.calculate_details(vehicle.speed, limit)
                     penalizable = result is not None and result.is_penalizable
+                    bx1, by1, bx2, by2 = track.bbox
                     observations.append(VehicleObservation(
                         vehicle.track_id, vehicle.vehicle_type, vehicle.license_plate,
                         limit, measurement, inside, penalizable,
-                        tuple(float(v) / frame.shape[1 if n % 2 == 0 else 0]
-                              for n, v in enumerate(track.bbox)),
+                        (float(bx1) * inv_w, float(by1) * inv_h,
+                         float(bx2) * inv_w, float(by2) * inv_h),
                     ))
                     if not penalizable or track.track_id in notified:
                         continue
@@ -315,6 +349,8 @@ class VideoPipeline:
                         event.evidence_frame_path = path
                     # This marks an attempted notification, not a committed DB row.
                     notified.add(track.track_id)
+                    if not vehicle.license_plate:
+                        notified_without_plate.add(track.track_id)
                     self.subject.notify(event)
                     events.append(event)
                 previous_ids = current_ids
@@ -322,8 +358,7 @@ class VideoPipeline:
                 processed_frames += 1
                 yield FrameResult(frame_idx, video_time, output, tuple(observations), tuple(events),
                                   reader.fps, processed_frames, perf_counter() - analysis_started,
-                                  tuple((float(x) / frame.shape[1], float(y) / frame.shape[0])
-                                        for x, y in getattr(self.view, 'source_points', ())))
+                                  norm_source_points)
         except BaseException as error:
             primary_error = error
             raise

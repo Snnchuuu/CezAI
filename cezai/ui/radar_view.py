@@ -26,6 +26,27 @@ def bgr_to_qimage(frame: np.ndarray) -> QImage:
     return QImage(bgr.data, width, height, bgr.strides[0], QImage.Format.Format_BGR888).copy()
 
 
+_VEHICLE_TYPE_NAMES = {"car": "Otomobil", "truck": "Kamyon", "bus": "Otobüs", "motorcycle": "Motosiklet"}
+_QCOLOR_CACHE: dict[str, QColor] = {}
+_QPEN_CACHE: dict[str, QPen] = {}
+
+
+def _cached_qcolor(color: str) -> QColor:
+    cached = _QCOLOR_CACHE.get(color)
+    if cached is None:
+        cached = QColor(color)
+        _QCOLOR_CACHE[color] = cached
+    return cached
+
+
+def _cached_qpen(color: str) -> QPen:
+    cached = _QPEN_CACHE.get(color)
+    if cached is None:
+        cached = QPen(_cached_qcolor(color), 2)
+        _QPEN_CACHE[color] = cached
+    return cached
+
+
 class RadarView(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -139,6 +160,7 @@ class RadarView(QWidget):
 
     @staticmethod
     def _row(table, row: int, values, color: str | None = None) -> None:
+        qcolor = _cached_qcolor(color) if color else None
         for column, value in enumerate(values):
             item = table.item(row, column)
             if item is None:
@@ -148,8 +170,8 @@ class RadarView(QWidget):
             if item.text() != text:
                 item.setText(text)
                 item.setToolTip(text)
-            if color and item.foreground().color() != QColor(color):
-                item.setForeground(QColor(color))
+            if qcolor is not None and item.foreground().color() != qcolor:
+                item.setForeground(qcolor)
 
     def reset(self) -> None:
         self._image = None
@@ -191,30 +213,48 @@ class RadarView(QWidget):
         limits = sorted({observation.speed_limit for observation in result.vehicles})
         self.limitValue.setText(" / ".join(f"{value:g}" for value in limits) + " km/sa" if limits else "—")
         table = self.vehicleTable
-        selected = table.item(table.currentRow(), 0) if table.selectedItems() else None
-        selected_id = selected.text() if selected else None
-        table.setRowCount(len(observations))
-        if selected_id is not None:
-            index = next((i for i, o in enumerate(observations) if str(o.track_id) == selected_id), None)
-            if index is None:
-                table.clearSelection()
-            elif index != table.currentRow():
-                table.selectRow(index)
-        names = {"car": "Otomobil", "truck": "Kamyon", "bus": "Otobüs", "motorcycle": "Motosiklet"}
-        for row, observation in enumerate(observations):
-            measurement = observation.measurement
-            fresh = measurement.penalty_eligible
-            speed = "—" if measurement.display_speed is None else f"{measurement.display_speed:.2f}".replace(".", ",")
-            if not fresh and measurement.display_speed is not None:
-                speed += " (son)"
-            color, status = vehicle_status(observation)
-            if getattr(self, "estimated", False) and observation.measurement.penalty_eligible:
-                status = "Tahmini hız"
-            self._row(self.vehicleTable, row, (
-                observation.track_id, names.get(observation.vehicle_type, observation.vehicle_type),
-                observation.license_plate or "Okunamadı", speed,
-                f"{observation.speed_limit:g}", status,
-            ), color)
+        table.setUpdatesEnabled(False)
+        try:
+            selected = table.item(table.currentRow(), 0) if table.selectedItems() else None
+            selected_id = selected.text() if selected else None
+            table.setRowCount(len(observations))
+            if selected_id is not None:
+                index = next((i for i, o in enumerate(observations) if str(o.track_id) == selected_id), None)
+                if index is None:
+                    table.clearSelection()
+                elif index != table.currentRow():
+                    table.selectRow(index)
+            for row, observation in enumerate(observations):
+                measurement = observation.measurement
+                fresh = measurement.penalty_eligible
+                speed = "—" if measurement.display_speed is None else f"{measurement.display_speed:.2f}".replace(".", ",")
+                if not fresh and measurement.display_speed is not None:
+                    speed += " (son)"
+                color, status = vehicle_status(observation)
+                if getattr(self, "estimated", False) and observation.measurement.penalty_eligible:
+                    status = "Tahmini hız"
+                self._row(table, row, (
+                    observation.track_id, _VEHICLE_TYPE_NAMES.get(observation.vehicle_type, observation.vehicle_type),
+                    observation.license_plate or "Okunamadı", speed,
+                    f"{observation.speed_limit:g}", status,
+                ), color)
+        finally:
+            table.setUpdatesEnabled(True)
+        # Live-update "Okunamadı" cells in the recent violations table once a tracked
+        # vehicle approaches and its license plate is confirmed.
+        confirmed_plates = {
+            str(o.track_id): o.license_plate
+            for o in result.vehicles
+            if o.license_plate
+        }
+        if confirmed_plates and self.violationTable.rowCount() > 0:
+            for vrow in range(self.violationTable.rowCount()):
+                tid_item = self.violationTable.item(vrow, 1)
+                plate_item = self.violationTable.item(vrow, 2)
+                if tid_item and plate_item and plate_item.text() == "Okunamadı":
+                    plate = confirmed_plates.get(tid_item.text())
+                    if plate:
+                        plate_item.setText(plate)
 
     def _visible_observations(self, result):
         if not self.onlyROI.isChecked():
@@ -240,7 +280,7 @@ class RadarView(QWidget):
             color, status = vehicle_status(o)
             if getattr(self, "estimated", False) and o.measurement.penalty_eligible:
                 status = "Tahmini hız"
-            painter.setPen(QPen(QColor(color), 2))
+            painter.setPen(_cached_qpen(color))
             painter.drawRect(QRectF(x1 * width, y1 * height, (x2-x1) * width, (y2-y1) * height))
             painter.drawText(QPointF(x1 * width, max(14, y1 * height - 4)), f'#{o.track_id} · {status}')
         painter.end()

@@ -1,4 +1,4 @@
-"""Speed estimator modeule for CezAI project.
+"""Speed estimator module for CezAI project.
 This module provides the `SpeedEstimator` class for estimating the speed of vehicles based on their detected positions in consecutive frames.
 """
 from collections import deque   #Double ended queue to store the last N positions of detected vehicles if u reach the maxlen, it will automatically remove the oldest position when a new one is added
@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from typing import Optional #Import Optional for type hinting
 import math #Import math for mathematical operations
 from cezai.vision.homography import ViewTransformer #ViewTransformer class to transform pixel coordinates to real-world coordinates
-from cezai.core.exceptions import CalibrationError  #
+from cezai.core.exceptions import CalibrationError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True) #slots=True to optimize memory usage and attribute access for the SpeedMeasurement class. The slots parameter is used to prevent the creation of a __dict__ for each instance, which can save memory when creating many instances of the class.
 class SpeedMeasurement:
     """Display value and eligibility of the current update, not of an old value."""
 

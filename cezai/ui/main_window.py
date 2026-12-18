@@ -80,7 +80,8 @@ class MainWindow(QMainWindow):
         # Real integration must provide genuine video identity/calibration itself.
         self._analysis_factory = analysis_factory
         self.analysis_service = (real_analysis_service if real_analysis_service is not None else
-                                 RealAnalysisService(auth_service) if auth_service is not None else None)
+                                 # Enable late-plate backfill in the live UI so approaching vehicles update DB records.
+                                 RealAnalysisService(auth_service, backfill_late_plate=True) if auth_service is not None else None)
         self.session = VideoSession()
         self.preview_session = VideoSession()
         self._preview_pipeline_factory = preview_pipeline_factory

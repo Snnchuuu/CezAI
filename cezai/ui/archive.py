@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import text
 from src.database.models import ViolationORM, VehicleORM, VideoORM
 from cezai.ui.activity import archive_operation
+from cezai.vision.plate_reader import normalize_plate
 
 from src.database.repository import SqlAlchemyViolationRepository
 
@@ -89,6 +90,28 @@ class ArchiveService:
                     warnings.append(str(error))
             return dict(deleted=deleted, vehicles=len(vehicles), videos=len(videos),
                         cleaned_files=cleaned, warnings=warnings)
+
+    def update_plate(self, identity, record_id: int, raw_plate: str) -> str:
+        """Operator verification flow: validate a manually entered plate and persist it.
+
+        Validates Turkish plate format via normalize_plate() and writes atomically under
+        session/permission verification and a SQLite BEGIN IMMEDIATE write lock.
+        """
+        if isinstance(record_id, bool) or not isinstance(record_id, int) or record_id <= 0:
+            raise ValueError("Geçersiz ihlal kimliği.")
+        plate = normalize_plate(raw_plate or "")
+        if plate is None:
+            raise ValueError("Geçersiz Türk plaka formatı (örn: 06 ABC 123).")
+        with archive_operation():
+            with self.auth.session_scope() as db:
+                db.execute(text("BEGIN IMMEDIATE"))
+                self.auth.validate_in_session(db, identity, "violations")
+                record = db.query(ViolationORM).filter(ViolationORM.id == record_id).first()
+                if record is None or record.vehicle is None:
+                    raise ValueError("İhlal kaydı bulunamadı; listeyi yenileyin.")
+                record.vehicle.plate_number = plate
+                db.commit()
+        return plate
 
     def query(self, identity, plate="", start=None, end=None, *, limit=500, permission="violations") -> tuple[ArchivedViolation, ...]:
         # Reports reuse detached archive rows with an explicit unlimited query.

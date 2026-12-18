@@ -70,6 +70,13 @@ class ViolationSubject(IViolationSubject):
         for observer in self.observers:
             observer.on_violation(violation)
 
+    def notify_plate_confirmed(self, video_id: Optional[int], track_id: int, license_plate: str) -> None:
+        """Notify observers when a track logged without a plate later confirms a valid plate."""
+        for observer in self.observers:
+            handler = getattr(observer, "on_plate_confirmed", None)
+            if callable(handler):
+                handler(video_id, track_id, license_plate)
+
 
 class ConsoleAlertObserver(IViolationObserver):
     """Concrete implementation of the IViolationObserver interface.
@@ -142,6 +149,24 @@ class DatabaseLoggingObserver(IViolationObserver):
                 if primary_error is None:
                     raise
                 primary_error.add_note(f"Database close also failed: {cleanup!r}")
+
+    def on_plate_confirmed(self, video_id: Optional[int], track_id: int, license_plate: str) -> None:
+        """Backfills the confirmed plate_number for a vehicle previously logged as None."""
+        db = SessionLocal() if self._session_factory is None else self._session_factory()
+        try:
+            if self._authorize is not None:
+                self._authorize(db)
+            SqlAlchemyViolationRepository(db).update_vehicle_plate(
+                track_id=track_id, plate_number=license_plate, video_id=video_id,
+            )
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            db.close()
 
 
 

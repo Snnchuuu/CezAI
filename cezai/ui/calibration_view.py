@@ -162,6 +162,7 @@ class CalibrationView(QWidget):
         self._permission_check = permission_check
         self._locked = False
         self.video_path = None
+        self._frame_stamp = None    #added this to store the timestamp of the current frame being displayed in the calibration view. This is useful for synchronizing calibration data with specific frames in the video, especially when dealing with time-sensitive measurements or annotations.
         self.data = None
         self._width_value = self._length_value = 0.0
         self.canvas = CalibrationCanvas(self)

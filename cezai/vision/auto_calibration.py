@@ -506,10 +506,16 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
         frames = 0
         first = None
         proposal = CalibrationSuggestion(reason="Video okunamadı.")
-        for start in starts:
+        shared_tracker = tracker_factory(weights) if tracker_factory is _new_tracker else None  # Create a shared tracker instance if the tracker_factory is the default one
+        for win_idx, start in enumerate(starts):
             if should_stop():
                 return None
-            tracker = tracker_factory(weights)
+            if shared_tracker is not None:  #Added to reset the shared tracker for each window to avoid state carryover
+                if win_idx > 0:
+                    shared_tracker.reset()
+                tracker = shared_tracker
+            else:
+                tracker = tracker_factory(weights)
             history, samples = {}, []
             for idx, frame in reader.read_frames(start_frame=int(start), max_frames=length):
                 if should_stop():
@@ -548,7 +554,8 @@ def suggest_calibration(path, weights, *, should_stop, progress=lambda done, tot
                     chroma = np.ptp(small, axis=2)
                     mask[cv2.dilate(chroma, np.ones((5, 5), np.uint8)) > 65] = 0
                     samples.append(_edge_sample(gray, mask))
-            del tracker
+            if shared_tracker is None:  #added this to ensure that the tracker is deleted only if it was created in this function
+                del tracker
             if should_stop():
                 return None
             traces.extend(_tracks(history))

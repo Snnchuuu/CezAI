@@ -41,8 +41,12 @@ class CalibrationCache:
     def __init__(self, path, weights, reader, stop):
         self.path = path
         self.stamp = video_stamp(path)
-        self.root = Path(os.getenv("CEZAI_CACHE_DIR") or
-                         Path(os.environ["LOCALAPPDATA"])/"CezAI"/"calibration-cache")
+        default_cache = (   #used to determine the default cache directory for storing calibration snapshots.
+            Path(os.environ["LOCALAPPDATA"]) / "CezAI" / "calibration-cache"
+            if os.environ.get("LOCALAPPDATA")
+            else Path.home() / ".cache" / "CezAI" / "calibration-cache"
+        )
+        self.root = Path(os.getenv("CEZAI_CACHE_DIR") or default_cache)
         self.root.mkdir(parents=True, exist_ok=True)
         self.meta = dict(version=VERSION, sampling=[DIAGONAL, MAX_WINDOWS, MAX_FRAMES], video=digest(path, stop), model=digest(weights, stop),
                          width=reader.width, height=reader.height, fps=reader.fps, count=reader.frame_count)
@@ -53,8 +57,12 @@ class CalibrationCache:
         with _lock:
             key = self.root/"local.key"
             if not key.exists():
-                with key.open("xb") as stream:
-                    stream.write(os.urandom(32))
+                try:
+                    fd = os.open(str(key), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(os.urandom(32))
+                except FileExistsError:
+                    pass
             self.key = key.read_bytes()
             if len(self.key) != 32:
                 raise OSError("Yerel anahtar geçersiz.")

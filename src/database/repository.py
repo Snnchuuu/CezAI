@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy.orm import contains_eager
+from sqlalchemy.orm import contains_eager, joinedload
 
 from src.database.models import SystemSettingsORM, UserORM, VehicleORM, VideoORM, ViolationORM
 from src.database.security import hash_password, verify_password
@@ -137,9 +137,28 @@ class SqlAlchemyViolationRepository:
         self.session.refresh(violation)
         return violation
 
+    def update_vehicle_plate(self, track_id: int, plate_number: str, video_id: int | None = None) -> bool:
+        """Backfill plate_number for a tracked vehicle whose plate confirmed after violation logging.
+
+        Never overwrites an already-populated plate; only fills empty (None) records.
+        """
+        if not plate_number:
+            return False
+        vehicle = (
+            self.session.query(VehicleORM)
+            .filter(VehicleORM.track_id == track_id, VehicleORM.video_id == video_id)
+            .first()
+        )
+        if vehicle is None or vehicle.plate_number:
+            return False
+        vehicle.plate_number = plate_number
+        self.session.commit()
+        return True
+
     def get_all_violations(self):
         return (
             self.session.query(ViolationORM)
+            .options(joinedload(ViolationORM.vehicle))
             .order_by(ViolationORM.timestamp.desc())
             .all()
         )
@@ -148,6 +167,7 @@ class SqlAlchemyViolationRepository:
         return (
             self.session.query(ViolationORM)
             .join(VehicleORM)
+            .options(contains_eager(ViolationORM.vehicle))
             .filter(VehicleORM.plate_number.ilike(f"%{plate_number}%"))
             .order_by(ViolationORM.timestamp.desc())
             .all()
@@ -156,6 +176,7 @@ class SqlAlchemyViolationRepository:
     def get_by_date_range(self, start_date: datetime, end_date: datetime):
         return (
             self.session.query(ViolationORM)
+            .options(joinedload(ViolationORM.vehicle))
             .filter(ViolationORM.timestamp >= start_date, ViolationORM.timestamp <= end_date)
             .order_by(ViolationORM.timestamp.desc())
             .all()

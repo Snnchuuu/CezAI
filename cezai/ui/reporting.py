@@ -1,7 +1,9 @@
 """Existing exporters, fresh sessions and atomic publication; no ORM crosses threads."""
 from dataclasses import dataclass
 from pathlib import Path
+import errno    #used to handle specific error codes when dealing with file operations, such as checking for file existence or permission errors
 import os
+import shutil   #used for high-level file operations, such as copying and moving files, which is utilized in the report export process
 import tempfile
 import sys
 from types import SimpleNamespace
@@ -92,7 +94,14 @@ class ReportService:
                 os.replace(temporary, target)
             else:
                 # Atomic no-clobber publish also rejects a file created after the dialog.
-                os.link(temporary, target)
+                try:    #added this try-except block to handle potential errors when creating a hard link to the target file. If the link creation fails due to specific errors (like permission issues or unsupported operations), it falls back to copying the file instead.
+                    os.link(temporary, target)
+                except OSError as err:
+                    if err.errno not in (errno.EPERM, errno.EXDEV, getattr(errno, "ENOTSUP", -1), getattr(errno, "EOPNOTSUPP", -1)):    #here we used the errno module to check for specific error codes that indicate permission issues or unsupported operations. If the error code matches any of these, we proceed to copy the file instead of creating a hard link.
+                        raise
+                    fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                    with os.fdopen(fd, "wb") as dst, temporary.open("rb") as src:
+                        shutil.copyfileobj(src, dst)    #used shutil to copy the contents of the temporary file to the target file. This is done in a way that ensures the target file is created with the specified permissions (0o644) and that it does not overwrite any existing file (O_EXCL flag). The copyfileobj function efficiently copies data from the source file object (src) to the destination file object (dst).
                 temporary.unlink()
             temporary = None
             return ReportOutput(str(target), count, total, warning)

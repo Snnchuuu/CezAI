@@ -199,6 +199,8 @@ class PlateReader:
         smart_scheduling: bool = True,
         small_plate_reads_per_track: int = 0,
         departing_confirmation: bool = False,
+        ocr_backend: str = "easyocr",
+        fast_ocr_model: str = "cct-s-v1-global-model",
     ):
         if (isinstance(small_plate_reads_per_track, bool)
                 or not isinstance(small_plate_reads_per_track, int)
@@ -222,6 +224,7 @@ class PlateReader:
         except Exception as error:
             raise PlateReadError(f"Plaka modeli '{model_path}' yüklenemedi: {error}") from error
         self.model.to(self.device)
+        self._use_half = str(self.device).startswith("cuda")    # Use FP16 on CUDA for faster inference if the device is CUDA to speed up inference on CUDA devices. Meant for NVIDIA GPUs that support half-precision floating point operations. This can significantly reduce memory usage and increase inference speed, especially for large models or high-resolution inputs. (Sinanın pcde denemek için)
 
         self.confidence_threshold = confidence_threshold
         self.min_ocr_confidence = min_ocr_confidence
@@ -238,13 +241,32 @@ class PlateReader:
         self._attempts: dict[int, int] = {}      # track_id -> kaç kez okuma denendi
         self._last_frame: dict[int, int] = {}    # track_id -> en son hangi karede okundu
 
-        try:
-            import easyocr
-            self.ocr = easyocr.Reader(
-                ["en"], gpu=self.device.startswith("cuda"),
-                model_storage_directory=ocr_model_directory, download_enabled=download_enabled)
-        except (ImportError, RuntimeError, OSError) as error:
-            raise PlateReadError(f"OCR başlatılamadı: {error}") from error
+        # OCR backend selection: "auto" prefers the lightweight plate-specific ONNX model
+        # (fast-plate-ocr) and falls back to EasyOCR if unavailable.
+        self.ocr_backend = ocr_backend
+        if ocr_backend not in ("easyocr", "fast_plate_ocr", "auto"):
+            raise ValueError("ocr_backend must be 'easyocr', 'fast_plate_ocr', or 'auto'.")
+
+        loaded_fast = False
+        if ocr_backend in ("fast_plate_ocr", "auto"):
+            try:
+                from fast_plate_ocr import LicensePlateRecognizer
+                self.ocr = LicensePlateRecognizer(fast_ocr_model)
+                self.ocr_backend = "fast_plate_ocr"
+                loaded_fast = True
+            except Exception as error:
+                if ocr_backend == "fast_plate_ocr":
+                    raise PlateReadError(f"fast-plate-ocr başlatılamadı: {error}") from error
+
+        if not loaded_fast:
+            try:
+                import easyocr
+                self.ocr = easyocr.Reader(
+                    ["en"], gpu=self.device.startswith("cuda"),
+                    model_storage_directory=ocr_model_directory, download_enabled=download_enabled)
+                self.ocr_backend = "easyocr"
+            except (ImportError, RuntimeError, OSError) as error:
+                raise PlateReadError(f"OCR başlatılamadı: {error}") from error
 
     def detect_plate(self, vehicle_crop: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
         """Araç kırpıntısı içindeki en güvenilir plaka kutusunu bulur.
@@ -267,31 +289,63 @@ class PlateReader:
         # Bir araçta tek plaka olur; birden fazla kutu bulunduysa en emin olunanı seç
         boxes = results[0].boxes
         best_index = int(boxes.conf.argmax())
-        x1, y1, x2, y2 = map(int, boxes.xyxy[best_index].tolist())
-        return x1, y1, x2, y2
+        best_box = boxes.xyxy[best_index]   # Get the coordinates of the best bounding box (the one with the highest confidence score) from the detected boxes. The 'boxes.xyxy' attribute contains the bounding box coordinates in the format [x1, y1, x2, y2], and 'boxes.conf' contains the corresponding confidence scores for each detected box. By using 'argmax()', we find the index of the box with the highest confidence score, which is then used to retrieve the coordinates of that box. This ensures that we return the most reliable detection for the license plate within the vehicle crop.
+        coords = best_box.cpu().tolist() if hasattr(best_box, "cpu") else best_box.tolist() # Transfer the coordinates of the best bounding box to the CPU and convert them to a list. This is necessary because the coordinates may be stored as a tensor on the GPU, and we need to move them to the CPU for further processing. The 'hasattr(best_box, "cpu")' check ensures that we only attempt to transfer the tensor if it has a 'cpu' method (i.e., if it's a tensor). If it's already on the CPU or not a tensor, we simply convert it to a list directly. This step prepares the coordinates for use in subsequent operations, such as cropping the license plate from the vehicle image.
+        return int(coords[0]), int(coords[1]), int(coords[2]), int(coords[3])
 
     @staticmethod
-    def _preprocess(plate_crop: np.ndarray) -> np.ndarray:
+    def _pad_plate_box(
+        x1: int, y1: int, x2: int, y2: int, crop_w: int, crop_h: int
+    ) -> Tuple[int, int, int, int]:
+        """Add small margin around plate box so edge characters are not clipped."""
+        w = max(0, x2 - x1)
+        h = max(0, y2 - y1)
+        pad_x = max(2, int(round(w * 0.08)))
+        pad_y = max(2, int(round(h * 0.10)))
+        return (
+            max(0, x1 - pad_x),
+            max(0, y1 - pad_y),
+            min(crop_w, x2 + pad_x),
+            min(crop_h, y2 + pad_y),
+        )
+
+    _clahe = None
+
+    @classmethod
+    def _preprocess(cls, plate_crop: np.ndarray) -> np.ndarray:
         """Plaka görüntüsünü OCR'a hazırlar: gri tonlama + büyütme + kontrast artırma."""
         import cv2
         gray = cv2.cvtColor(plate_crop, cv2.COLOR_BGR2GRAY) if plate_crop.ndim == 3 else plate_crop
         if gray.shape[0] < 60:
             scale = 60 / max(gray.shape[0], 1)
             gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        return cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+        if cls._clahe is None:
+            cls._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        return cls._clahe.apply(gray)
 
     def read_text(self, plate_crop: np.ndarray) -> PlateResult:
         """Kırpılmış bir plaka görüntüsündeki metni okur."""
         if plate_crop is None or plate_crop.size == 0:
             return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
 
-        items = self.ocr.readtext(self._preprocess(plate_crop),
-                                  allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", detail=1)
-        if not items:
-            return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
-        items.sort(key=lambda item: item[0][0][0])
-        raw_text = "".join(text for _, text, _ in items)
-        confidence = float(np.mean([score for _, _, score in items]))
+        if getattr(self, "ocr_backend", "easyocr") == "fast_plate_ocr":
+            # fast-plate-ocr takes the raw color plate crop directly; strip '_' padding
+            # and average per-character probabilities as the overall OCR confidence.
+            preds = self.ocr.run(plate_crop, return_confidence=True)
+            if not preds:
+                return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
+            pred = preds[0]
+            raw_text = str(pred.plate).replace("_", "").strip()
+            char_probs = getattr(pred, "char_probs", None)
+            confidence = float(np.mean(char_probs)) if char_probs is not None and len(char_probs) > 0 else 0.0
+        else:
+            items = self.ocr.readtext(self._preprocess(plate_crop),
+                                      allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", detail=1)
+            if not items:
+                return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
+            items.sort(key=lambda item: item[0][0][0])
+            raw_text = "".join(text for _, text, _ in items)
+            confidence = float(np.mean([score for _, _, score in items]))
 
         plate = normalize_plate(raw_text)
         if (plate is None or not np.isfinite(confidence) or not 0 <= confidence <= 1
@@ -319,17 +373,23 @@ class PlateReader:
             return PlateResult(text=UNREADABLE, is_valid=False, confidence=0.0)
 
         px1, py1, px2, py2 = plate_box
-        result = self.read_text(vehicle_crop[py1:py2, px1:px2])
+        crop_h, crop_w = vehicle_crop.shape[:2]
+        ox1, oy1, ox2, oy2 = self._pad_plate_box(px1, py1, px2, py2, crop_w, crop_h)
+        result = self.read_text(vehicle_crop[oy1:oy2, ox1:ox2])
         result.bbox = (vx1 + px1, vy1 + py1, vx1 + px2, vy1 + py2)
         return result
 
-    @staticmethod
-    def _vehicle_crop(frame, vehicle_bbox):
+    def _vehicle_crop(self, frame, vehicle_bbox):
         """Share identical clipped coordinates between direct and scheduled reads."""
         height, width = frame.shape[:2]
         vx1, vy1, vx2, vy2 = map(int, vehicle_bbox)   # tracker float verebilir, dilimleme için int şart
         vx1, vy1 = max(0, vx1), max(0, vy1)
         vx2, vy2 = min(width, vx2), min(height, vy2)
+        if getattr(self, "ocr_backend", "easyocr") == "fast_plate_ocr":
+            # Steep overhead camera angles can cause vehicle boxes to clip the lower bumper
+            # plate, so add a 6% bottom margin before running plate detection.
+            pad_b = max(4, int(round((vy2 - vy1) * 0.06)))
+            vy2 = min(height, vy2 + pad_b)
         if vx2 <= vx1 or vy2 <= vy1:                  # kutu tamamen kare dışında
             return frame[0:0, 0:0], vx1, vy1
         return frame[vy1:vy2, vx1:vx2], vx1, vy1
@@ -361,9 +421,20 @@ class PlateReader:
             return self.get_plate(track_id)
         self._attempts[track_id] = schedule.reads
         self._last_frame[track_id] = frame_idx
-        result = self.read_text(crop[y1:y2, x1:x2])
+        ox1, oy1, ox2, oy2 = self._pad_plate_box(x1, y1, x2, y2, crop.shape[1], crop.shape[0])
+        result = self.read_text(crop[oy1:oy2, ox1:ox2])
         if result.is_valid:
-            self._votes.setdefault(track_id, Counter())[result.text] += 1
+            # Close-up (>=10 px) high-confidence (>=0.92) fast-plate-ocr reads receive full
+            # confirmation weight so they break 1-1 ties against noisier distant reads;
+            # lower-confidence reads still require independent majority votes.
+            vote_weight = (
+                self.min_votes
+                if getattr(self, "ocr_backend", "easyocr") == "fast_plate_ocr"
+                and (y2 - y1) >= 10
+                and result.confidence >= 0.92
+                else 1
+            )
+            self._votes.setdefault(track_id, Counter())[result.text] += vote_weight
         return self.get_plate(track_id)
 
     def read_many(self, frame: np.ndarray, vehicle_bboxes: List[Tuple[int, int, int, int]]) -> List[PlateResult]:
