@@ -283,7 +283,6 @@ class VideoPipeline:
                     vehicle = vehicles.get(track.track_id)
                     if vehicle is None or vehicle.vehicle_type != track.class_name:
                         if vehicle is not None:
-                            notified_without_plate.discard(track.track_id)
                             measurements.clear_track(track.track_id)
                             last_display.pop(track.track_id, None)
                         vehicle = VehicleFactory.create_vehicle(track.class_name, track.track_id, limit)
