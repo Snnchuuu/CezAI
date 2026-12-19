@@ -1,0 +1,117 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ui version="4.0">
+ <class>ArchiveView</class>
+ <widget class="QWidget" name="ArchiveView">
+  <layout class="QVBoxLayout" name="archiveLayout">
+   <property name="leftMargin">
+    <number>0</number>
+   </property>
+   <property name="topMargin">
+    <number>0</number>
+   </property>
+   <property name="rightMargin">
+    <number>0</number>
+   </property>
+   <property name="bottomMargin">
+    <number>0</number>
+   </property>
+   <item>
+    <widget class="QLabel" name="archiveStatus">
+     <property name="text">
+      <string>Arşiv sorgusu bekleniyor. En fazla 500 kayıt gösterilir; daha eski kayıtlar için filtre kullanın.</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="filterLayout">
+     <item>
+      <widget class="QLineEdit" name="plateFilter">
+       <property name="placeholderText">
+        <string>Plaka ile filtrele</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="dateFilter">
+       <property name="text">
+        <string>Tarih aralığı</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QDateTimeEdit" name="startDate">
+       <property name="calendarPopup">
+        <bool>true</bool>
+       </property>
+       <property name="displayFormat">
+        <string>dd.MM.yyyy HH:mm:ss</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QDateTimeEdit" name="endDate">
+       <property name="calendarPopup">
+        <bool>true</bool>
+       </property>
+       <property name="displayFormat">
+        <string>dd.MM.yyyy HH:mm:ss</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="searchButton">
+       <property name="text">
+        <string>Listele / Yenile</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QTableWidget" name="archiveTable" />
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="detailActionsLayout">
+     <item>
+      <widget class="QLabel" name="detailLabel">
+       <property name="text">
+        <string>Detay ve kanıt için bir ihlal seçin.</string>
+       </property>
+       <property name="wordWrap">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="enlargeButton">
+       <property name="text">
+        <string>Kanıtı büyüt</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="evidenceLabel">
+     <property name="minimumSize">
+      <size>
+       <width>300</width>
+       <height>180</height>
+      </size>
+     </property>
+     <property name="text">
+      <string>Kanıt seçilmedi.</string>
+     </property>
+     <property name="alignment">
+      <set>Qt::AlignCenter</set>
+     </property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources />
+ <connections />
+</ui>

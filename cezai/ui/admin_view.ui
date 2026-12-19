@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>AdminView</class>
+ <widget class="QWidget" name="AdminView">
+  <layout class="QVBoxLayout" name="adminLayout">
+   <property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property>
+   <item><widget class="QLabel" name="adminStatus"><property name="text"><string>Yönetim işlemleri yalnızca Admin rolüne açıktır.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><widget class="QTabWidget" name="tabs">
+    <widget class="QWidget" name="settingsTab"><attribute name="title"><string>Sistem ayarları</string></attribute>
+     <layout class="QVBoxLayout" name="settingsLayout">
+      <property name="spacing"><number>16</number></property>
+      <item><widget class="QLabel" name="policyNote"><property name="text"><string>Proje başlangıç değerleri: otomobil 140, kamyon 90, otobüs ve motosiklet 100 km/sa.
+Bu değerler ve ceza politikası güncel yasal tarife değildir. Yönetici kullanım koşullarına göre yapılandırmalıdır.
+Kayıt yoksa proje başlangıç politikası gösterilir. Kaydetmeden yeni ayarlar kalıcı olmaz.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+      <item><layout class="QFormLayout" name="speedForm"/></item>
+      <item><widget class="QLabel" name="tiersTitle"><property name="text"><string>Ceza kademeleri · Alt eşiklerden itibaren artan sırada</string></property></widget></item>
+      <item><widget class="QTableWidget" name="tierTable"/></item>
+      <item><layout class="QHBoxLayout" name="settingsButtons"><item><widget class="QPushButton" name="reloadSettings"><property name="text"><string>Ayarları yeniden yükle</string></property></widget></item><item><widget class="QPushButton" name="saveSettings"><property name="text"><string>Ayarları kaydet</string></property></widget></item></layout></item>
+     </layout>
+    </widget>
+    <widget class="QWidget" name="usersTab"><attribute name="title"><string>Kullanıcı yönetimi</string></attribute>
+     <layout class="QVBoxLayout" name="usersLayout">
+      <item><widget class="QLabel" name="usersNote"><property name="text"><string>Rol, parola veya hesap silme işlemi sonrasında tüm açık oturumlar yeniden giriş yapmalıdır.
+Son yönetici ve aktif yöneticinin kendi hesabı silme/yetki düşürme işlemlerine karşı korunur.</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+      <item><widget class="QTableWidget" name="usersTable"/></item>
+      <item><layout class="QFormLayout" name="userForm">
+       <item row="0" column="0"><widget class="QLabel" name="usernameLabel"><property name="text"><string>Yeni kullanıcı adı</string></property></widget></item>
+       <item row="0" column="1"><widget class="QLineEdit" name="usernameInput"/></item>
+       <item row="1" column="0"><widget class="QLabel" name="roleLabel"><property name="text"><string>Rol</string></property></widget></item>
+       <item row="1" column="1"><widget class="QComboBox" name="roleInput"><item><property name="text"><string>Operator</string></property></item><item><property name="text"><string>Admin</string></property></item></widget></item>
+       <item row="2" column="0"><widget class="QLabel" name="passwordLabel"><property name="text"><string>Yeni parola</string></property></widget></item>
+       <item row="2" column="1"><widget class="QLineEdit" name="passwordInput"><property name="echoMode"><enum>QLineEdit::Password</enum></property><property name="placeholderText"><string>En az 12 karakter; en çok 72 UTF-8 baytı</string></property><property name="maxLength"><number>256</number></property></widget></item>
+      </layout></item>
+      <item><layout class="QHBoxLayout" name="userButtons">
+       <item><widget class="QPushButton" name="createUser"><property name="text"><string>Kullanıcı oluştur</string></property></widget></item>
+       <item><widget class="QPushButton" name="changeRole"><property name="text"><string>Seçilenin rolünü değiştir</string></property></widget></item>
+       <item><widget class="QPushButton" name="resetPassword"><property name="text"><string>Parola yenile</string></property></widget></item>
+       <item><widget class="QPushButton" name="deleteUser"><property name="text"><string>Kullanıcı sil</string></property></widget></item>
+      </layout></item>
+     </layout>
+    </widget>
+   </widget></item>
+  </layout>
+ </widget>
+ <resources/><connections/>
+</ui>

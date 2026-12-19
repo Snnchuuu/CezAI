@@ -58,6 +58,7 @@ htmlcov/
 
 # Media and Video data
 *.mp4
+!demo_videos/*.mp4
 *.avi
 *.mkv
 *.mov
@@ -65,3 +66,22 @@ htmlcov/
 *.jpeg
 *.png
 .venv
+
+# Release-local data; ignore never removes already tracked files.
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3-*
+evidence/
+backups/
+output/
+cache/
+.env
+.env.*
+!.env.example
+ocr.json
+ocr.local.json
+*.xlsx
+*.xls
+*.csv
+*.pdf

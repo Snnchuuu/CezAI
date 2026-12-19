@@ -8,11 +8,9 @@ This module provides the `VehicleDetector` class for vehicle detection and the `
 from dataclasses import dataclass
 from typing import Optional, List, Tuple
 import numpy as np
-from ultralytics import YOLO
 import cv2
-import torch
 
-@dataclass
+@dataclass(slots=True)  #using slots=True to optimize memory usage and attribute access for the Detection class
 class Detection:
     """Represents a single detection with bounding box, confidence score, and class information."""
     bbox: Tuple[int, int, int, int]  # Bounding box coordinates [x1, y1, x2, y2]
@@ -50,6 +48,10 @@ class VehicleDetector:
             confidence_threshold: float = 0.40, # Confidence threshold for filtering detections
             device: Optional[str] = None  # Device to run the model on (e.g., 'cpu', 'cuda:0'). If None, it will automatically select the best available device.
     ):
+        # Keep the login screen independent of model initialization.
+        import torch
+        from ultralytics import YOLO
+
         self.model = YOLO(model_name)
         self.confidence_threshold = confidence_threshold
 
@@ -59,6 +61,8 @@ class VehicleDetector:
             self.device = device
 
         self.model.to(self.device)
+        self._target_class_ids = list(self.TARGET_CLASSES.keys())   # Get the list of target class IDs
+        self._use_half = str(self.device).startswith("cuda")    # Use FP16 on CUDA for faster inference if the device is CUDA
 
     def detect(self, frame: np.ndarray) -> List[Detection]:
         """Detects vehicles in the given frame.
@@ -68,7 +72,7 @@ class VehicleDetector:
 
         results = self.model.predict(   #Predict vehicles in the given frame using the YOLO model
             source=frame,  # The input image/frame
-            classes = list(self.TARGET_CLASSES.keys()),  # Only detect the target vehicle classes
+            classes = self._target_class_ids,  # Only detect the target vehicle classes
             conf = self.confidence_threshold,  # Confidence threshold for filtering detections
             device = self.device,  # Device to run the model on
             verbose = False  # Disable verbose output
@@ -80,14 +84,21 @@ class VehicleDetector:
             return detections  # Return an empty list if no results are found
 
         first_result = results[0]  # Get the first result (assuming only one image is processed at a time)
-        if first_result.boxes is None or len(first_result.boxes) == 0:
+        boxes = first_result.boxes
+        if boxes is None or len(boxes) == 0:
             return detections  # Return an empty list if no boxes are found in the result
 
-        for box, conf, cls_id_tensor in zip(first_result.boxes.xyxy, first_result.boxes.conf, first_result.boxes.cls):
-            cls_id = int(cls_id_tensor)
-            if cls_id in self.TARGET_CLASSES:
-                cls_name = self.TARGET_CLASSES[cls_id]
-                x1, y1, x2, y2 = map(int, box.tolist())
+        # Transfer tensors to CPU once instead of per-detection sync
+        xyxy_list = (boxes.xyxy.cpu().tolist() if hasattr(boxes.xyxy, "cpu") else boxes.xyxy.tolist())
+        conf_list = (boxes.conf.cpu().tolist() if hasattr(boxes.conf, "cpu") else boxes.conf.tolist())
+        cls_list = (boxes.cls.cpu().tolist() if hasattr(boxes.cls, "cpu") else boxes.cls.tolist())
+        target_classes = self.TARGET_CLASSES
+
+        for coords, conf, raw_cls in zip(xyxy_list, conf_list, cls_list):
+            cls_id = int(raw_cls)
+            cls_name = target_classes.get(cls_id)
+            if cls_name is not None:
+                x1, y1, x2, y2 = int(coords[0]), int(coords[1]), int(coords[2]), int(coords[3])
                 detections.append(
                     Detection(
                         bbox=(x1, y1, x2, y2),
@@ -143,5 +154,4 @@ class VehicleDetector:
 
 
 
-#damn it was hard.
 #But im proud of u lil Sinan.
